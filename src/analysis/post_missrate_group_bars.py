@@ -41,15 +41,15 @@ METRICS = [("accuracy", "Accuracy"), ("f1", "F1"), ("auroc", "AUROC"), ("auprc",
 MODELS = [("mtm", "MTM"), ("coformer", "CoFormer")]
 TARGET_NAME = {"phq9": "PHQ-9", "gad7": "GAD-7"}
 
-# 조건 순서 = 막대 순서. 라벨은 0904 미팅 표기(D_low / D_high / +D*_...).
+# 조건 순서 = 막대 순서. 라벨은 짧게 — 라벨이 먹는 세로 공간을 줄이려 기울이지 않는다.
 CONDITIONS = [
     ("low_missing", "D_low"),
     ("high_missing", "D_high"),
-    ("augmented_uniform", "+D*_uniform"),
-    ("augmented_age", "+D*_age"),
-    ("augmented_age_sex", "+D*_age,sex"),
-    ("augmented_full", "+D*_full"),
-    ("augmented_rate_only", "+D*_rate"),
+    ("augmented_uniform", "+uni"),
+    ("augmented_age", "+age"),
+    ("augmented_age_sex", "+age,sex"),
+    ("augmented_full", "+full"),
+    ("augmented_rate_only", "+rate"),
 ]
 # D_low 빨강, D_high 진한 파랑, 증강 5개는 거기서 점점 연해지는 파랑.
 COLORS = {
@@ -61,7 +61,8 @@ COLORS = {
     "augmented_full": "#97C0DA",
     "augmented_rate_only": "#C4DBEA",
 }
-TXT, TXT2, GRID = "#1a1a1a", "#6b6a67", "#e6e5e1"
+TXT, TXT2 = "#1a1a1a", "#6b6a67"
+SPINE, GRID = "#8c8b88", "#dedcd8"   # 축선은 진하게(패널 구분), 격자는 옅게
 
 
 def _load(in_dir: Path) -> pd.DataFrame:
@@ -82,16 +83,17 @@ def _agg(d: pd.DataFrame, group: str) -> pd.DataFrame:
 
 def draw(agg: pd.DataFrame, target: str, out_base: Path, title: str, note: str):
     plt.rcParams.update({
-        "font.family": "DejaVu Sans", "axes.edgecolor": GRID, "axes.linewidth": 0.9,
+        "font.family": "DejaVu Sans", "axes.edgecolor": SPINE, "axes.linewidth": 0.9,
         "text.color": TXT, "axes.labelcolor": TXT, "xtick.color": TXT2, "ytick.color": TXT2,
     })
     conds = [c for c, _ in CONDITIONS]
     labels = [lab for _, lab in CONDITIONS]
     x = np.arange(len(conds))
     nrow, ncol = len(METRICS), len(MODELS)
-    # 패널 높이를 낮게, 너비는 여유 있게 — 본문에 얇게 깔리는 요약 스트립.
-    fig, axes = plt.subplots(nrow, ncol, figsize=(6.4 * ncol, 1.55 * nrow),
-                             sharex=True, sharey=True, squeeze=False)
+    # 패널 폭을 좁게(3.1in), 막대는 가늘게(0.5) — 가로로 늘어지면 막대가 뚱뚱해 보인다.
+    # 높이는 폭에 맞춰 1.5in: 축을 자른 뒤라 막대 높이 차이는 이 정도면 읽힌다.
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.1 * ncol, 1.25 * nrow),
+                             sharex=True, squeeze=False)
 
     for ri, (mcol, mname) in enumerate(METRICS):
         for ci, (model, model_name) in enumerate(MODELS):
@@ -99,30 +101,35 @@ def draw(agg: pd.DataFrame, target: str, out_base: Path, title: str, note: str):
             s = agg[(agg.model == model) & (agg.target == target)].set_index("condition")
             vals = [s.loc[c, f"{mcol}_mean"] if c in s.index else np.nan for c in conds]
             errs = [s.loc[c, f"{mcol}_std"] if c in s.index else np.nan for c in conds]
-            ax.bar(x, vals, 0.72, yerr=errs, capsize=2,
+            ax.bar(x, vals, 0.5, yerr=errs, capsize=1.6,
                    color=[COLORS[c] for c in conds], linewidth=0,
                    error_kw={"elinewidth": 0.9, "ecolor": "#4a4a4a"})
             if mcol == "auroc":
                 ax.axhline(0.5, color=TXT2, lw=0.8, ls=(0, (4, 3)), zorder=0)
+            # 0904 사양: y 는 0~1 고정, 눈금은 0 / 0.5 / 1 만.
             ax.set_ylim(0, 1.0)
             ax.set_yticks([0, 0.5, 1.0])
-            ax.set_yticklabels(["0", ".5", "1"], fontsize=10)
+            ax.set_yticklabels(["0", "0.5", "1.0"], fontsize=8.5)
+            # 위 패널의 "0" 과 아래 패널의 "1.0" 이 패널 경계에서 맞붙어 보이므로
+            # 끝 눈금 라벨을 축 안쪽으로 정렬한다("0" 은 위로, "1.0" 은 아래로).
+            lo, _, hi = ax.get_yticklabels()
+            lo.set_va("bottom"); hi.set_va("top")
             ax.grid(axis="y", color=GRID, lw=0.8, zorder=0)
             ax.set_axisbelow(True)
             ax.spines[["top", "right"]].set_visible(False)
             ax.tick_params(length=0)
             if ri == 0:
-                ax.set_title(model_name, fontsize=13, weight="bold", pad=8)
+                ax.set_title(model_name, fontsize=11, weight="bold", pad=5)
             if ci == 0:                              # y 라벨은 왼쪽 열에만
-                ax.set_ylabel(mname, fontsize=12, weight="bold", labelpad=8)
+                ax.set_ylabel(mname, fontsize=10, weight="bold", labelpad=5)
             if ri == nrow - 1:                       # x 라벨은 맨 아래 행에만
                 ax.set_xticks(x)
-                ax.set_xticklabels(labels, rotation=30, ha="right", fontsize=10.5)
+                # 폭 3.1in 에 라벨 7개라 수평이면 "+age,sex" 가 이웃과 붙는다 -> 살짝만 기울임.
+                ax.set_xticklabels(labels, rotation=22, ha="right", fontsize=8)
 
-    fig.suptitle(title, fontsize=15, weight="bold", y=1.005)
-    fig.text(0.5, -0.055, note, ha="center", fontsize=9, color=TXT2)
+    fig.suptitle(title, fontsize=12, weight="bold", y=1.0)
     fig.align_ylabels(axes[:, 0])
-    plt.tight_layout(h_pad=0.6, w_pad=1.6, rect=(0, 0, 1, 0.985))
+    plt.tight_layout(h_pad=1.1, w_pad=0.9, rect=(0, 0, 1, 0.99))
     out_base.parent.mkdir(parents=True, exist_ok=True)
     for ext in ("png", "pdf"):
         p = out_base.with_suffix(f".{ext}")
@@ -150,12 +157,11 @@ def main():
     n = d[d.missrate_group == a.group].iloc[0]
     where = ("the pooled test set (low + high)" if a.group == "all"
              else f"the {a.group} missing-rate group")
-    note = (f"Bars = mean over 3 seeds, error bars = SD.  Evaluated on {where} "
+    note = (f"Bars = mean over 3 seeds, error bars = SD.  Evaluated on {where}\n"
             f"({int(n.n_windows):,} windows / {int(n.n_subjects):,} subjects); "
             "same canonical test pool for every condition.")
     for t in a.targets:
-        head = TARGET_NAME.get(t, t) + (" — performance by training condition" if a.group == "all"
-                                        else f" — {a.group} missing-rate group")
+        head = TARGET_NAME.get(t, t)   # 구간(high/low)은 파일명과 논문 캡션이 말한다
         draw(agg, t, in_dir / "figs" / f"missrate_group_bars_{t}_{a.group}", head, note)
 
 
