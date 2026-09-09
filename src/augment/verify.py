@@ -46,7 +46,9 @@ from .packing import load_packed, parse_wstart_min, unpack_dense
 from .inject import build_subject_cell_label, assign_window_cell_label
 
 LOW_COLOR, AUG_COLOR, HIGH_COLOR = "#3498db", "#9b59b6", "#e74c3c"
-HOURLY_BLOCKS = ["A_hr_rr", "B1_temp", "B2_ppg"]
+# burst 주입 대상(= 1h 주기) 블록. inject.py 의 `p == 1` 분기와 같은 규칙에서 유도한다
+# — 이름 리스트로 복제해두면 블록이 바뀔 때 조용히 어긋난다.
+HOURLY_BLOCKS = [bn for bn, fs in BLOCKS.items() if FEATURE_PERIODS_HOURS[fs[0]] == 1]
 UNIT_MINUTES = 60
 
 

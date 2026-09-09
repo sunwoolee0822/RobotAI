@@ -1,5 +1,5 @@
 """
-subgroup_cm.py
+post_subgroup_cm.py
 ===============
 인구집단별로 나눠 본 분류 성능.
 
@@ -49,7 +49,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precisio
 
 from .. import paths
 from ..vendor import vendor_ctx
-from .label_compare import AGE_LABELS, build_demo_lookup
+from .pre_label_compare import AGE_LABELS, build_demo_lookup
 
 DEVICE = "cuda"
 
@@ -68,7 +68,7 @@ def run_mtm_confusion_by_subgroup(ckpt_path, data_path, out_dir=None, cache_dir=
     NOT pristine `tasks.clsf_module.ClassificationModule`/`config.mtm_clsf_config.
     MTM_Custom_V2_Auto`, neither of which exist/work against the pristine
     `external/mtm` submodule the way the old working copy's modified versions
-    did — see `src.analysis.attention_viz.resolve_config`'s docstring for the
+    did — see `src.analysis.post_attention_viz.resolve_config`'s docstring for the
     full explanation). `RaindropDataModule` is genuinely unmodified upstream,
     so it's still loaded from vendor via vendor_ctx.
     """
@@ -207,7 +207,7 @@ def plot_imbalance_vs_performance(imbalance_csv, confusion_csv, out_dir):
 #    analysis3c_sex_age.py)
 # =====================================================================
 
-def _band(a):
+def _age_group(a):
     return "<30" if a < 30 else "30s" if a < 40 else "40s" if a < 50 else "50s" if a < 60 else "60+"
 
 
@@ -218,7 +218,7 @@ def _f1s(y, p):
 def load_predictions(pred_npz, data_root, block_prefixes=None):
     """Load a saved (pred, gt) file plus the matching static/time/feature_columns/
     split for the CoFormer-style preprocessed dataset. Returns a dict with pred,
-    gt, sex, age, bands, miss (overall missing rate), block_miss (dict of
+    gt, sex, age, age_groups, miss (overall missing rate), block_miss (dict of
     block-name -> per-sample missing rate), cols.
     """
     data_root = Path(data_root)
@@ -251,9 +251,9 @@ def load_predictions(pred_npz, data_root, block_prefixes=None):
     block_miss = {k: 1.0 - obs[:, ci, :].mean(axis=(1, 2)) for k, ci in block_cols.items()}
 
     valid = age >= 18  # drop age=0 data-quality contamination
-    bands = np.array([_band(a) for a in age[valid]])
+    age_groups = np.array([_age_group(a) for a in age[valid]])
     return {
-        "pred": pred[valid], "gt": gt[valid], "sex": sex[valid], "age": age[valid], "bands": bands,
+        "pred": pred[valid], "gt": gt[valid], "sex": sex[valid], "age": age[valid], "age_groups": age_groups,
         "miss": miss[valid], "block_miss": {k: m[valid] for k, m in block_miss.items()}, "cols": cols,
     }
 
@@ -262,9 +262,9 @@ def plot_f1_by_sex_age(data, out_path):
     """fig1: F1 by Sex x AgeGroup."""
     ages = ["<30", "30s", "40s", "50s", "60+"]
     x, w = np.arange(5), 0.38
-    pred, gt, sex, bands = data["pred"], data["gt"], data["sex"], data["bands"]
-    F_f1 = [_f1s(gt[(sex == 1.0) & (bands == b)], pred[(sex == 1.0) & (bands == b)]) for b in ages]
-    M_f1 = [_f1s(gt[(sex == 0.0) & (bands == b)], pred[(sex == 0.0) & (bands == b)]) for b in ages]
+    pred, gt, sex, age_groups = data["pred"], data["gt"], data["sex"], data["age_groups"]
+    F_f1 = [_f1s(gt[(sex == 1.0) & (age_groups == b)], pred[(sex == 1.0) & (age_groups == b)]) for b in ages]
+    M_f1 = [_f1s(gt[(sex == 0.0) & (age_groups == b)], pred[(sex == 0.0) & (age_groups == b)]) for b in ages]
     fig, ax = plt.subplots(figsize=(7, 4))
     ax.bar(x - w / 2, F_f1, w, label="Female", color="#e87ba4")
     ax.bar(x + w / 2, M_f1, w, label="Male", color="#2a78d6")
@@ -281,14 +281,14 @@ def plot_f1_by_sex_age(data, out_path):
 
 
 def plot_imbalance_vs_f1(data, out_path):
-    """fig2: age-band Patient-Control missing-rate gap vs F1 (imbalance effect, no matching)."""
+    """fig2: age-group Patient-Control missing-rate gap vs F1 (imbalance effect, no matching)."""
     ages = ["<30", "30s", "40s", "50s", "60+"]
     x = np.arange(5)
-    gt, pred, bands, miss = data["gt"], data["pred"], data["bands"], data["miss"]
-    f1_age = [_f1s(gt[bands == b], pred[bands == b]) for b in ages]
+    gt, pred, age_groups, miss = data["gt"], data["pred"], data["age_groups"], data["miss"]
+    f1_age = [_f1s(gt[age_groups == b], pred[age_groups == b]) for b in ages]
     gap = []
     for b in ages:
-        m = bands == b
+        m = age_groups == b
         y = gt[m]
         gap.append((miss[m][y == 1].mean() - miss[m][y == 0].mean()) * 100 if (y == 1).any() and (y == 0).any()
                    else np.nan)
@@ -304,13 +304,13 @@ def plot_imbalance_vs_f1(data, out_path):
 
 
 def plot_missing_effect_age_controlled(data, out_path):
-    """fig3: within each age band, F1 for low- vs high-missing-rate half (median split)."""
+    """fig3: within each age group, F1 for low- vs high-missing-rate half (median split)."""
     ages = ["<30", "30s", "40s", "50s", "60+"]
     x, w = np.arange(5), 0.38
-    gt, pred, bands, miss = data["gt"], data["pred"], data["bands"], data["miss"]
+    gt, pred, age_groups, miss = data["gt"], data["pred"], data["age_groups"], data["miss"]
     lo, hi = [], []
     for b in ages:
-        m = bands == b
+        m = age_groups == b
         y, p, r = gt[m], pred[m], miss[m]
         med = np.median(r)
         lo.append(_f1s(y[r <= med], p[r <= med])); hi.append(_f1s(y[r > med], p[r > med]))
@@ -369,13 +369,13 @@ def plot_f1_by_missing_quartile(data, out_path):
 def subgroup_cell_table(data, out_csv, show_blocks=("E daily", "F ema", "A hr/rr")):
     """Per (Sex, AgeGroup) cell: N/F1/Recall + per-block Patient-Control missing-rate
     gap (%p). Table companion to plot_f1_by_sex_age (analysis/v2_72/group_cm_missing.py)."""
-    pred, gt, sex, bands = data["pred"], data["gt"], data["sex"], data["bands"]
+    pred, gt, sex, age_groups = data["pred"], data["gt"], data["sex"], data["age_groups"]
     block_miss = data["block_miss"]
     show_blocks = [b for b in show_blocks if b in block_miss]
     rows = []
     for s in [1.0, 0.0]:
         for b in ["<30", "30s", "40s", "50s", "60+"]:
-            m = (sex == s) & (bands == b)
+            m = (sex == s) & (age_groups == b)
             if m.sum() == 0:
                 continue
             y, p = gt[m], pred[m]
@@ -396,22 +396,22 @@ def subgroup_cell_table(data, out_csv, show_blocks=("E daily", "F ema", "A hr/rr
     return df
 
 
-def age_band_accuracy_vs_f1_table(pred, gt, age, out_csv,
+def age_group_accuracy_vs_f1_table(pred, gt, age, out_csv,
                                    bins=(0, 30, 45, 60, 200), labels=("<30", "30-45", "45-60", "60+")):
-    """Age-band accuracy vs F1: a large acc-F1 gap flags majority-class bias in that
-    band (accuracy looks fine but the model isn't actually catching positives).
+    """Age-group accuracy vs F1: a large acc-F1 gap flags majority-class bias in that
+    group (accuracy looks fine but the model isn't actually catching positives).
     Ported from analysis/v2_72/analysis3b_age.py part (a)/(b); its part (c)
     (statsmodels categorical-age logit) was dropped, see migration report.
     """
-    age_band = pd.cut(pd.Series(age), bins=list(bins), labels=list(labels), right=False)
+    age_group = pd.cut(pd.Series(age), bins=list(bins), labels=list(labels), right=False)
     rows = []
-    for band in labels:
-        sel = (age_band == band).values
+    for group in labels:
+        sel = (age_group == group).values
         if sel.sum() == 0:
             continue
         y, p = gt[sel], pred[sel]
         rows.append({
-            "age_band": band, "n": int(sel.sum()), "accuracy": accuracy_score(y, p),
+            "age_group": group, "n": int(sel.sum()), "accuracy": accuracy_score(y, p),
             "f1": f1_score(y, p, zero_division=0), "true_pos_rate": float((y == 1).mean()),
             "pred_pos_rate": float((p == 1).mean()),
         })
@@ -423,20 +423,20 @@ def age_band_accuracy_vs_f1_table(pred, gt, age, out_csv,
 
 def sexage_cell_table(pred, gt, sex, age, missing_rate, out_csv,
                        bins=(0, 30, 45, 60, 200), labels=("<30", "30-45", "45-60", "60+")):
-    """8-cell (2 sex x 4 age band) performance/missing-rate table.
+    """8-cell (2 sex x 4 age group) performance/missing-rate table.
     Ported from analysis/v2_72/analysis3c_sex_age.py part (a); its part (b)
     (statsmodels interaction logit) was dropped, see migration report.
     """
-    age_band = pd.cut(pd.Series(age), bins=list(bins), labels=list(labels), right=False)
+    age_group = pd.cut(pd.Series(age), bins=list(bins), labels=list(labels), right=False)
     rows = []
     for s in sorted(pd.unique(sex)):
-        for band in labels:
-            sel = ((sex == s) & (age_band == band).values)
+        for group in labels:
+            sel = ((sex == s) & (age_group == group).values)
             if sel.sum() == 0:
                 continue
             y, p = gt[sel], pred[sel]
             rows.append({
-                "sex": s, "age_band": band, "n": int(sel.sum()), "accuracy": accuracy_score(y, p),
+                "sex": s, "age_group": group, "n": int(sel.sum()), "accuracy": accuracy_score(y, p),
                 "f1": f1_score(y, p, zero_division=0), "missing_rate": float(np.mean(missing_rate[sel])),
                 "true_pos": float((y == 1).mean()), "pred_pos": float((p == 1).mean()),
             })
@@ -458,7 +458,7 @@ def generate_subgroup_performance_figures(pred_npz, data_root, out_dir=None):
     plot_f1_by_block(data, out_dir / "fig4_missing_by_block.png")
     plot_f1_by_missing_quartile(data, out_dir / "fig5_f1_by_quartile.png")
     subgroup_cell_table(data, out_dir / "subgroup_cell_table.csv")
-    age_band_accuracy_vs_f1_table(data["pred"], data["gt"], data["age"], out_dir / "age_band_acc_f1.csv")
+    age_group_accuracy_vs_f1_table(data["pred"], data["gt"], data["age"], out_dir / "age_group_acc_f1.csv")
     sexage_cell_table(data["pred"], data["gt"], data["sex"], data["age"], data["miss"],
                        out_dir / "sexage_cells.csv")
     print(f"Done -> {out_dir}")

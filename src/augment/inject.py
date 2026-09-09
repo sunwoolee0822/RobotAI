@@ -48,8 +48,9 @@ def build_subject_cell_label(sids, Y, cell_axes=("Sex", "AgeGroup"), use_label=T
     """윈도우 단위 subject_id 배열 + label(0/1) 배열 -> subject 단위 DataFrame
     (index=subject_id, cols=Sex/AgeGroup/cell/label). subject 대표 라벨 = phq9 평균>=0.5.
 
-    W6 ablation용 파라미터 (lmm_effect_size.py의 effect size 순서 age > sex > patient를
-    따라 순차로 켠다):
+    W6 ablation용 파라미터 (pre_demo_by_target.py 의 subject 단위 비모수 검정 효과크기 순서
+    age(Kruskal ε²≈0.08) > sex(Cliff's δ≈0.006) > patient(δ≈0.03) 를 따라 순차로 켠다;
+    결과: outputs/analysis/missing_rate/comparison_report.md 3절):
       cell_axes: 셀을 구성할 인구통계 축. ("Sex","AgeGroup")=기본(전체), ("AgeGroup",)=나이만,
                  ()=축 없음(단일 "ALL" 셀, uniform 주입과 동일해짐).
       use_label: False면 환자/대조 구분을 끄고 label=0 고정(모든 subject가 같은 target pool
@@ -174,7 +175,7 @@ def inject_group_aware(Xl_aug, maskl, hoursl, cell_arr_low, label_arr_low,
             # burst(시간단위 hr/rr/temp/ppg) 블록은 이미 양(occurrence) 매칭이 좋았고
             # (bugfix만으로 근접), rank 매칭을 적용하면 필요 주입량이 줄어 diurnal(시간대)
             # 신호가 옅어지는 부작용이 있었다 -> 이 분기는 기존 랜덤 추출 유지(하이브리드 확정판).
-            # (트로프-보호용 zone-capping을 실험했으나 A_hr_rr는 개선되고 B1_temp/B2_ppg는
+            # (트로프-보호용 zone-capping을 실험했으나 H_hr_rr는 개선되고 H_temp/H_bp_glucose는
             # 12-13시 경계에서 인위적 단절/오버슈트가 생겨 기각 -> 원래 방식으로 복귀)
             sl_l = block_slot_missing(maskl, feats, bfeats)
             for i in range(Nl):
