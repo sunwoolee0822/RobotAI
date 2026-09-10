@@ -80,6 +80,21 @@ ABLATIONS = {
                       inject_mode="bernoulli_only",
                       note="cell=AgeGroup x Sex, label=환자/대조 (full과 동일) + burst 끔 "
                            "(bernoulli_only) -> rate-only 베이스라인"),
+    # --- 2026-09-10 추가: 축 간 상호작용 식별용 off-ladder arm 4개 ---
+    # 위 5개는 중첩 사다리(uniform ⊂ age ⊂ age_sex ⊂ full)라 2^3 = 8칸 중 4칸만 채운다.
+    # sex=1 인 행이 전부 age=1 이므로 age_aug x sex_aug 열이 sex_aug 와 완전히 겹치고,
+    # lme4 가 상호작용 열을 떨어뜨려 LRT df=0 이 된다(post_lmm_delta_nll.R LRT-1).
+    # 아래 4개를 채우면 2^3 이 포화되어 2원 상호작용 3개 + 3원 1개가 식별된다.
+    "sex":         dict(cell_axes=("Sex",), use_label=False, suffix="_sex", inject_mode="auto",
+                        note="cell=Sex만, label 없음 (age 없이 sex 단독 — age x sex 식별용)"),
+    "patient":     dict(cell_axes=(), use_label=True, suffix="_patient", inject_mode="auto",
+                        note="cell 없음, label=환자/대조만 (label 단독)"),
+    "age_patient": dict(cell_axes=("AgeGroup",), use_label=True, suffix="_age_patient",
+                        inject_mode="auto",
+                        note="cell=AgeGroup, label=환자/대조 (sex 없이 — age x label 식별용)"),
+    "sex_patient": dict(cell_axes=("Sex",), use_label=True, suffix="_sex_patient",
+                        inject_mode="auto",
+                        note="cell=Sex, label=환자/대조 (age 없이 — sex x label 식별용)"),
 }
 
 
