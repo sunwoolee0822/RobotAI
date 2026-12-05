@@ -53,8 +53,12 @@ from .. import paths
 #     재사용한다. 주의: 이 두 모델은 자기 학습 모집단 밖(low 모델이 high group subject를,
 #     또는 그 반대)까지 평가받게 되므로, 여기 나오는 수치는 학습 스크립트가 남긴
 #     "자기 own test split" 성적과는 다른 것이다(비교 대상이 아님).
+#   augmented_{sex,patient,age_patient,sex_patient}: 2026-09-10 추가된 off-ladder arm 4개
+#     (build.py ABLATIONS). age/sex/patient 3축 2^3 큐브를 채우는 나머지 칸이다.
 CONDITIONS = ["baseline", "low_missing", "high_missing", "augmented_uniform",
-              "augmented_age", "augmented_age_sex", "augmented_full", "augmented_rate_only"]
+              "augmented_age", "augmented_sex", "augmented_patient",
+              "augmented_age_sex", "augmented_age_patient", "augmented_sex_patient",
+              "augmented_full", "augmented_rate_only"]
 SEEDS = [2024, 2025, 2026]
 TARGETS = ["phq9", "gad7"]
 METRICS = ["accuracy", "f1", "auroc", "auprc"]
@@ -329,12 +333,16 @@ def _infer_one(model, target, condition, seed, ckpt_path, missrate_group, gpu, i
             prev_label = prev["canonical_pool"].iloc[0] if "canonical_pool" in prev.columns and len(prev) else None
         # 0903 사고: 디스크 고갈 중 23행만 쓰인 CSV 를 pool 라벨만 보고 재사용할 뻔함.
         # 실제 canonical pool 은 항상 2만 행 이상이고 마지막 행이 완결돼야 한다.
-        intact = prev is not None and len(prev) >= 1000 and not prev.iloc[-1].isna().any()
+        #   완결 판정은 핵심 열만 본다 — 블록별 결측률 열(missrate_H_* 등)은 해당 블록 채널이
+        #   전부 결측인 창에서 정상적으로 NaN 이라, 전체 열로 보면 멀쩡한 파일도 "잘림"으로 오판해
+        #   매번 재추론하게 된다(0921 실측: CoFormer 24개 전부 재추론 반복).
+        core = [c for c in ("y_true", "p_true_class", "correct") if prev is not None and c in prev.columns]
+        intact = prev is not None and len(prev) >= 1000 and bool(core) and not prev.iloc[-1][core].isna().any()
         if prev_label == pool_label and intact:
             print(f"    reuse existing inference csv (pool={pool_label}, rows={len(prev)}): {csv_path.name}")
             return prev
         why = f"canonical_pool={prev_label!r} != {pool_label!r}" if prev_label != pool_label else \
-              f"suspicious file (rows={len(prev) if prev is not None else 'n/a'}, last row complete={prev is not None and not prev.iloc[-1].isna().any()})"
+              f"suspicious file (rows={len(prev) if prev is not None else 'n/a'}, last row complete={prev is not None and bool(core) and not prev.iloc[-1][core].isna().any()})"
         print(f"    existing csv {why} -> re-infer: {csv_path.name}")
 
     if model == "mtm":
@@ -384,7 +392,7 @@ def run_missrate_group_performance(model, targets=None, conditions=None, seeds=N
     conditions = list(conditions) if conditions else CONDITIONS
     seeds = list(seeds) if seeds else SEEDS
     out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "missrate_group_performance"
-    infer_out_dir = Path(infer_out_dir) if infer_out_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    infer_out_dir = Path(infer_out_dir) if infer_out_dir else paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"[*] model={model} canonical_fill={canonical_fill}")
 
@@ -515,7 +523,7 @@ def build_args():
     ap.add_argument("--out_dir", type=str, default=None)
     ap.add_argument("--infer_out_dir", type=str, default=None,
                     help="build_lmm_performance_df/generate_coformer_infer_for_lmm이 저장하는 "
-                         "window-level CSV 위치. 기본값: outputs/analysis/lmm_effect_size")
+                         "window-level CSV 위치. 기본값: outputs/analysis/test_dataset")
     ap.add_argument("--canonical_fill", choices=list(CANONICAL_FILL_MODES), default="own",
                     help="canonical test pool의 period-fill 모드. own(기본)=각 조건을 자기 학습 "
                          "전처리와 같은 pool에서 평가(mtm: baseline->X, 나머지->O; coformer: 항상 X). "

@@ -41,6 +41,7 @@ from ..paths import DATA_ROOT
 FEATURE_PERIODS_HOURS = {
     "hr": 1, "rr": 1, "core_temp": 1, "skin_temp": 1,
     "bp_sys": 1, "bp_dia": 1, "glucose": 1,
+    "gps_distance": 1,  # GPS 15분 샘플 4개 → 시간당 이동거리 (2026-10-28 추가, step0_gps_wide.py)
     "spo2": 24, "hrv": 24, "light_sensor": 24, "proximity": 24,
     "step": 24, "distance": 24, "screen_time": 24,
     "wake_time": 24, "sleep_time": 24, "deep_sleep_time": 24,
@@ -70,6 +71,7 @@ BLOCKS = {
     "H_hr_rr": ["hr", "rr"],
     "H_temp": ["core_temp", "skin_temp"],
     "H_bp_glucose": ["bp_sys", "bp_dia", "glucose"],
+    "H_gps": ["gps_distance"],  # 스마트폰 GPS. 결측 구조가 밴드 센서와 달라 별도 블록
     "D_spo2": ["spo2"],
     "D_hrv": ["hrv"],
     "D_light_proximity": ["light_sensor", "proximity"],

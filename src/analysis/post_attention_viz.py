@@ -1192,7 +1192,7 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
     test_data_root = (Path(test_data_root) if test_data_root else
                       _paths.DATA_ROOT / "coformer" / target / "datasets" / "baseline")
     cfg_dir = Path(cfg_dir) if cfg_dir else _paths.REPO_ROOT / "configs" / "coformer"
-    out_dir = Path(out_dir) if out_dir else _paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    out_dir = Path(out_dir) if out_dir else _paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(f"cuda:{gpu}" if torch.cuda.is_available() else "cpu")
 

@@ -226,7 +226,7 @@ def build_lmm_performance_df(datapath, ckpt_path, target, strategy=None, seed=No
     strategy = strategy or datapath.name
     test_datapath = Path(test_datapath) if test_datapath else (
         paths.DATA_ROOT / "mtm" / target / "datasets" / "baseline")
-    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"[*] strategy={strategy!r} target={target!r} — test windows sourced from single "
@@ -333,7 +333,7 @@ def plot_partial_effect_patient(baseline_datapath, baseline_ckpt,
     checkpoint pair under `/home/hail/robot_ai/MTM/logs/...`; callers must now
     pass their own checkpoint paths explicitly). target: "phq9"|"gad7", 두 체크포인트
     공통(같은 target으로 학습된 baseline/augmented 비교)."""
-    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.5))
@@ -381,12 +381,12 @@ def build_lmm_coformer_df(infer_csv_path):
 def run_lmm_effect_size_coformer(tag, infer_csv_path=None, out_dir=None):
     """tag: "baseline" or "augmented" (matches attention_viz.
     generate_coformer_infer_for_lmm's --tag). infer_csv_path defaults to
-    OUTPUTS_ROOT/analysis/lmm_effect_size/coformer_infer_{tag}.csv (where that
+    OUTPUTS_ROOT/analysis/test_dataset/coformer_infer_{tag}.csv (where that
     function writes it)."""
     import statsmodels.api as sm
     import statsmodels.formula.api as smf
 
-    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
     infer_csv_path = Path(infer_csv_path) if infer_csv_path else out_dir / f"coformer_infer_{tag}.csv"
 
@@ -610,7 +610,7 @@ def run_strategy_lmm(long_df, sig_blocks, y="degradation_p_true", out_dir=None, 
     if unknown:
         raise ValueError(f"BLOCKS에 없는 블록: {unknown} (가능한 값: {list(BLOCKS)})")
 
-    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     block_terms = " + ".join(f"missrate_{bn}_z" for bn in sig_blocks)

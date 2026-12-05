@@ -2,14 +2,20 @@
 post_build_lmm_input.py
 ===================
 post_missrate_group_performance.py 가 만든 창 단위 canonical-pool 추론 CSV
-(outputs/analysis/lmm_effect_size/{model}_infer_{strategy}_seed{seed}.csv) 를 읽어
+(outputs/analysis/test_dataset/{model}_infer_{strategy}_seed{seed}.csv) 를 읽어
 ΔNLL LMM 입력용 long-format 표를 만든다.
 
   ΔNLL(subject, seed, strategy) = mean_w[ nll_strategy(w) − nll_ref(w) ],  w ∈ 그 subject의 창
   (ref 기본값 high_missing. 같은 seed끼리 짝짓고(seed-matched), 창은 window_id로 paired.)
 
 행 단위 = (model, target, subject_id, seed, strategy). subject당 |strategies| × |seeds| 행
-(기본 5 × 3 = 15) → R에서 (1 | subject_id) 랜덤절편.
+(기본 9 × 3 = 27) → R에서 (1 | subject_id) 랜덤절편.
+
+전략 축 코딩(age_aug/sex_aug/patient_aug/burst_aug)도 여기서 열로 붙인다 — R 스크립트와 리포트가
+같은 표를 따로 하드코딩하지 않도록 AXIS 하나만 유지한다(lmm_axis.csv 로도 저장).
+  2026-09-10 off-ladder arm 4개(sex, patient, age_patient, sex_patient)까지 넣으면 burst=1 인
+  age×sex×patient 2^3 큐브 8칸이 모두 채워져 축 간 상호작용이 식별된다. rate_only 는 full 셀에서
+  burst 만 끈 유일한 조건이라 burst 축은 여전히 주효과만 식별된다.
 
 주 분석은 high group만 쓰므로(--group high 기본) low/all 창은 평균에서 제외한다. group 는
 subject 속성이라 subject 전체가 한 group에 속한다 → high subject만 남는다.
@@ -27,10 +33,10 @@ patient 는 subject 대표 라벨(그 subject 창의 y_true 평균 ≥ 0.5; inje
 사용법 (torch 불필요 — 아무 env 에서나; 단 build_demo_lookup 이 DATA_ROOT/cache/survey_all.pkl 을 읽음):
   ROBOTAI_DATA_ROOT=/home/hail/HDD/robot_ai/sw/data \
   python -m src.analysis.post_build_lmm_input --models mtm coformer --targets phq9 gad7
-  # rate_only 합류 후:
+  # 사다리 5개만 (옛 설계 재현):
   python -m src.analysis.post_build_lmm_input --strategies augmented_uniform augmented_age \
       augmented_age_sex augmented_full augmented_rate_only
-출력: outputs/analysis/lmm/lmm_input_{target}.csv (model 컬럼 포함), 누락 목록 lmm_input_missing.csv
+출력: outputs/analysis/lmm/lmm_input_{target}.csv (model, 축 4열 포함), lmm_axis.csv, 누락 목록 lmm_input_missing.csv
 """
 import argparse
 from pathlib import Path
@@ -41,7 +47,21 @@ import pandas as pd
 from .. import paths
 from .post_missrate_group_performance import CONDITIONS, SEEDS, TARGETS, infer_csv_path
 
-DEFAULT_STRATEGIES = ["augmented_uniform", "augmented_age", "augmented_age_sex", "augmented_full", "augmented_rate_only"]
+# 전략 -> (age_aug, sex_aug, patient_aug, burst_aug). src/augment/build.py::ABLATIONS 와 일치해야 한다.
+#   cell_axes 에 AgeGroup -> age_aug, Sex -> sex_aug; use_label -> patient_aug; inject_mode auto -> burst 1.
+AXIS = {
+    "augmented_uniform":     (0, 0, 0, 1),
+    "augmented_age":         (1, 0, 0, 1),
+    "augmented_sex":         (0, 1, 0, 1),
+    "augmented_patient":     (0, 0, 1, 1),
+    "augmented_age_sex":     (1, 1, 0, 1),
+    "augmented_age_patient": (1, 0, 1, 1),
+    "augmented_sex_patient": (0, 1, 1, 1),
+    "augmented_full":        (1, 1, 1, 1),
+    "augmented_rate_only":   (1, 1, 1, 0),
+}
+AXIS_COLS = ["age_aug", "sex_aug", "patient_aug", "burst_aug"]
+DEFAULT_STRATEGIES = list(AXIS)
 DEFAULT_REF = "high_missing"
 NEEDED = ["subject_id", "window_id", "seed", "y_true", "nll", "missrate_group"]
 
@@ -75,7 +95,7 @@ def paired_delta(df_s, df_r, strategy, ref):
 def build_lmm_input(models, targets, strategies, ref=DEFAULT_REF, seeds=None, group="high",
                     infer_dir=None, out_dir=None):
     seeds = list(seeds) if seeds else SEEDS
-    infer_dir = Path(infer_dir) if infer_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    infer_dir = Path(infer_dir) if infer_dir else paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir = Path(out_dir) if out_dir else paths.OUTPUTS_ROOT / "analysis" / "lmm"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -132,6 +152,8 @@ def build_lmm_input(models, targets, strategies, ref=DEFAULT_REF, seeds=None, gr
             print(f"[!] target={target}: 만들 행이 없음")
             continue
         out = pd.concat(rows, ignore_index=True)
+        for j, c in enumerate(AXIS_COLS):
+            out[c] = out["strategy"].map(lambda st: AXIS[st][j] if st in AXIS else np.nan)
         out = out.join(demo[["age", "age_group", "sex_F"]], on="subject_id")
         n_nodemo = out["age"].isna().sum()
         if n_nodemo:
@@ -144,6 +166,8 @@ def build_lmm_input(models, targets, strategies, ref=DEFAULT_REF, seeds=None, gr
                                                       n_seeds=("seed", "nunique"), delta_nll_mean=("delta_nll", "mean"))
                  .round(4).to_string())
 
+    axis_df = pd.DataFrame([(k, *v) for k, v in AXIS.items() if k in strategies], columns=["strategy"] + AXIS_COLS)
+    axis_df.to_csv(out_dir / "lmm_axis.csv", index=False)
     miss = pd.DataFrame(missing_rows)
     miss.to_csv(out_dir / "lmm_input_missing.csv", index=False)
     if len(miss):
@@ -171,5 +195,8 @@ if __name__ == "__main__":
     bad = [s for s in a.strategies + [a.ref] if s not in CONDITIONS]
     if bad:
         raise SystemExit(f"unknown condition(s): {bad}; must be in {CONDITIONS}")
+    no_axis = [s for s in a.strategies if s not in AXIS]
+    if no_axis:
+        raise SystemExit(f"축 코딩(AXIS) 없는 전략: {no_axis}")
     build_lmm_input(a.models, a.targets, a.strategies, ref=a.ref, seeds=a.seeds, group=a.group,
                     infer_dir=a.infer_dir, out_dir=a.out_dir)

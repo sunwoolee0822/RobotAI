@@ -1,9 +1,11 @@
 """
 step1_prepare.py
 ================
-설문 4개 + 센서 CSV 3개 폴더 → 피험자별 DataFrame 캐시 → pickle 저장
+설문 회차별 인코딩 csv(data/survey) + 센서 export 폴더(data/wearable/data_* 전부)
+→ 피험자별 DataFrame 캐시 → pickle 저장
 
-이 스크립트가 가장 오래 걸림 (1~2시간).
+이 스크립트가 가장 오래 걸림 (1~2시간, 2026-10-28 7개 폴더 기준 그 이상).
+이전 캐시는 지우지 말고 data/cache_YYMMDD 로 이름을 바꿔 두고 돌린다 (2026-08-07 캐시 = data/cache_260807).
 한번 돌리면 step2, step3에서 pickle만 로드해서 빠르게 처리 가능.
 
 출력:
@@ -39,19 +41,19 @@ warnings.filterwarnings("ignore")
 # 경로 설정
 # =====================================================
 
+# 센서 export 폴더: data/wearable/data_YYYY_MM_DD/ 전부 (2026-10-28부터, 7개).
+# 이전에는 2026_02_04까지 5개만 고정 나열해 2026_04_23 / 2026_07_01 export가 빠졌다.
+# GPS 폴더(전체대상자_GPS데이터)는 이름이 data_ 로 시작하지 않아 자동으로 제외된다.
+_WEARABLE_ROOT = DATA_ROOT / "wearable"
 _RAW_SENSOR_ROOT = DATA_ROOT / "raw" / "sensors"
-_LEGACY_SENSOR_ROOT = DATA_ROOT
-SENSOR_FOLDERS = [
-    (_RAW_SENSOR_ROOT if _RAW_SENSOR_ROOT.exists() else _LEGACY_SENSOR_ROOT) / name
-    for name in [
-        "data_2025_02_05", "data_2025_06_08", "data_2025_09_10",
-        "data_2025_11_01", "data_2026_02_04",
-    ]
-]
+_SENSOR_ROOT = _WEARABLE_ROOT if _WEARABLE_ROOT.exists() else (
+    _RAW_SENSOR_ROOT if _RAW_SENSOR_ROOT.exists() else DATA_ROOT)
+SENSOR_FOLDERS = sorted(p for p in _SENSOR_ROOT.glob("data_*") if p.is_dir())
 
-# 새 구조(raw/survey)와 현재 데이터 링크의 기존 구조(설문데이터_수정본)를 모두 지원한다.
-_RAW_SURVEY_DIR = DATA_ROOT / "raw" / "survey"
-SURVEY_DIR = _RAW_SURVEY_DIR if _RAW_SURVEY_DIR.exists() else DATA_ROOT / "설문데이터_수정본"
+# 설문: data/survey/ 바로 아래 csv/xlsx (전체대상자_천안설문_N회차_인코딩.csv, encode_survey.py 산출물).
+# 하위 폴더(원본_합치기전 등)와 py/json/txt는 읽지 않는다.
+_SURVEY_CANDIDATES = [DATA_ROOT / "survey", DATA_ROOT / "raw" / "survey", DATA_ROOT / "설문데이터_수정본"]
+SURVEY_DIR = next((p for p in _SURVEY_CANDIDATES if p.exists()), _SURVEY_CANDIDATES[0])
 
 # 캐시 통합 위치: step1이 여기에 쓰고, step2/step3 모두 여기서 읽는다
 # (원본 저장소의 sw/data/cache_all 과 MTM/dataset/cache_all_new 간 drift를 제거)
@@ -70,8 +72,10 @@ HARD_CUT = {
     'bp_dia':           (20,   200),
     'total_sleep_time': (0,    1440),
     'screen_time':      (0,    86400000),
+    'gps_distance':     (0,    150000),   # 시간당 m. 150 km/h 초과는 좌표 점프로 간주
 }
 NEG_ONLY = {'light_sensor'}
+ZERO_OK  = {'gps_distance'}   # 0 은 정상값(정지) → 하한을 '< lo' 로 적용 (2026-10-28: '<= 0' 이 정지 시간 3.5% 를 지웠음)
 SENTINEL = {'proximity': [-1]}
 # 일부 조도 CSV에서 -1이 unsigned 64-bit로 읽혀 2**64-1 근처 값이 된다.
 # 음수 검사만으로는 걸러지지 않으므로 같은 sentinel을 명시적으로 차단한다.
@@ -93,7 +97,10 @@ def apply_hard_cut(df, eng_name, value_cols):
             v = v.astype('float64')
         before += int(v.notna().sum())
         if lo is not None:
-            v[v <= lo] = np.nan
+            if eng_name in ZERO_OK:
+                v[v < lo] = np.nan
+            else:
+                v[v <= lo] = np.nan
         if hi is not None:
             v[v > hi] = np.nan
         if eng_name in NEG_ONLY:
@@ -144,6 +151,9 @@ SENSOR_MAP = {
     "HRV": ("hrv", "minute"),
     "혈압": ("bp", "minute"),
     "혈당": ("glucose", "minute"),
+    # GPS: step0_gps_wide.py 가 만든 시간당 이동거리(m). 시간별 채널로 들어간다 (2026-10-28).
+    # "이동거리" 키워드(걸음수 export 의 일별 distance)와 겹치지 않게 파일명을 GPS시간거리 로 뒀다.
+    "GPS시간거리": ("gps_distance", "minute"),
 }
 
 EMA_ENCODINGS = {
@@ -175,6 +185,7 @@ DAILY_FEATURES = [
 MINUTE_FEATURES_RAW = [
     "hrv", "proximity", "spo2", "hr", "core_temp",
     "light_sensor", "skin_temp", "rr", "bp", "glucose",
+    "gps_distance",   # step0_gps_wide 시간당 이동거리(m), 2026-10-28 추가
 ]
 
 

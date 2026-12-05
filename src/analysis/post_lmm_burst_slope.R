@@ -24,15 +24,8 @@ input_dir <- if (length(args) >= 1) args[1] else "outputs/analysis/lmm"
 out_dir   <- if (length(args) >= 2) args[2] else file.path(input_dir, "fits_factor")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-# post_lmm_delta_nll.R 과 동일한 축 코딩 — 두 스크립트가 어긋나면 비교가 무의미하다.
-AXIS <- data.frame(
-  strategy    = c("augmented_uniform", "augmented_age", "augmented_age_sex",
-                  "augmented_full", "augmented_rate_only"),
-  age_aug     = c(0, 1, 1, 1, 1),
-  sex_aug     = c(0, 0, 1, 1, 1),
-  patient_aug = c(0, 0, 0, 1, 1),
-  burst_aug   = c(1, 1, 1, 1, 0),
-  stringsAsFactors = FALSE)
+# 축 코딩은 입력 CSV 의 열(post_build_lmm_input.AXIS)을 그대로 쓴다 — post_lmm_delta_nll.R 과 동일 소스.
+AXES_ALL <- c("age_aug", "sex_aug", "patient_aug", "burst_aug")
 
 ctrl <- lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
 model_ref <- "mtm"
@@ -46,9 +39,9 @@ for (target in targets) {
   if (!file.exists(f)) { cat(sprintf("[!] 없음: %s\n", f)); next }
   d <- read.csv(f, stringsAsFactors = FALSE)
   d <- d[d$missrate_group == "high", ]
-  d <- d[d$strategy %in% AXIS$strategy, ]
+  if (length(setdiff(AXES_ALL, names(d)))) stop("축 열 없음 — post_build_lmm_input.py 를 다시 실행")
+  d <- d[!is.na(d$age_aug), ]
   d <- d[complete.cases(d[, c("delta_nll", "age", "sex_F", "patient")]), ]
-  d <- merge(d, AXIS, by = "strategy", all.x = TRUE)
   d$model      <- relevel(factor(d$model), ref = model_ref)
   d$subject_id <- factor(d$subject_id)
   d$seed       <- factor(d$seed)
