@@ -243,7 +243,7 @@ def attach_attention_hooks(model):
 # imported from external/mtm at all; it's reimplemented here against
 # configs/mtm/custom_v2.yaml (the fixed hyperparams) + a dataset's own meta.json
 # (the window-size-derived ratios/max_len/num_chn), and is the single source of
-# truth both `train_mtm.py` and `src/analysis/attention_viz.py` build configs
+# truth both `train_mtm.py` and `src/analysis/post_attention_viz.py` build configs
 # from — neither should reimplement this logic separately.
 # --------------------------------------------------------------------------
 
@@ -292,8 +292,8 @@ class RunConfigView:
     exposed (`config.dataset`, `config.get_model()`, ...) — used by any
     analysis/training code that drives a custom_v2/v3 run without needing to
     know load_run_config() returns a plain dict. The single shared place for
-    this; don't reimplement it per call site (src/analysis/attention_viz.py
-    and src/analysis/subgroup_cm.py both use this)."""
+    this; don't reimplement it per call site (src/analysis/post_attention_viz.py
+    and src/analysis/post_subgroup_cm.py both use this)."""
 
     def __init__(self, data):
         self._data = dict(data)

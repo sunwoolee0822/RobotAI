@@ -1,5 +1,5 @@
 """
-attention_viz.py
+post_attention_viz.py
 =================
 학습된 모델이 무엇을 보고 판단했는지 시각화.
 
@@ -1141,11 +1141,11 @@ def _report_test_split_mismatch(strategy_root, canonical_root):
 
 def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test_data_root=None,
                                     cfg_id="trans_medical_missing", cfg_dir=None,
-                                    out_dir=None, gpu=0, missrate_band=None):
+                                    out_dir=None, gpu=0, missrate_group=None):
     """학습된 CoFormer 체크포인트를, **모든 strategy가 공유하는 단일 비증강 테스트셋**에
     돌려 window별 CSV를 저장한다(0821 교수님 지시 — y를 확률에서 ΔNLL로 바꾸는 재설계).
-    `label_compare.run_lmm_effect_size_coformer`/`build_strategy_long_df`/신규
-    `build_lmm_input.py`가 이 CSV를 읽는다.
+    `post_lmm_performance.run_lmm_effect_size_coformer`/`build_strategy_long_df`/신규
+    `post_build_lmm_input.py`가 이 CSV를 읽는다.
 
     테스트셋 통일(작업 B — 코드 경로 추적으로 확인한 문제, `_report_test_split_mismatch`
     docstring 참고): strategy별 자기 own data_root(DATA_ROOT/coformer/{target}/datasets/
@@ -1165,15 +1165,15 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
     strategy: 파일명(coformer_infer_{strategy}.csv)과 출력 CSV의 strategy 컬럼에 씀 —
     DATA_ROOT/coformer/{target}/datasets/{strategy} 폴더명과 일치시킬 것(baseline 포함,
     /tmp/robotai_coformer_rebuild_queue.sh의 DATASETS 목록 참고).
-    missrate_band: {subject_id: "low"|"high"} 매핑을 미리 계산해 여러 strategy 호출에서
-    재사용하고 싶으면 넘긴다(비워두면 missing_rate.subject_missrate_band()로 DATA_ROOT/mtm/
+    missrate_group: {subject_id: "low"|"high"} 매핑을 미리 계산해 여러 strategy 호출에서
+    재사용하고 싶으면 넘긴다(비워두면 pre_missing_rate.subject_missrate_group()로 DATA_ROOT/mtm/
     {target}/datasets/baseline 기준 매번 새로 계산 — grouping.split_low_high가
     group_membership.json을 만든 것과 동일 데이터/계산이라 diff=0. MTM 쪽
-    (label_compare.build_lmm_performance_df)도 기본값이 같은 소스라 자동으로 band가
-    맞는다 — subject 결측률 band는 모델과 무관한 인구 속성이다.
+    (post_lmm_performance.build_lmm_performance_df)도 기본값이 같은 소스라 자동으로 group가
+    맞는다 — subject 결측률 group는 모델과 무관한 인구 속성이다.
 
     출력 컬럼: subject_id/window_id/strategy/y_true/p_true_class/nll(신규, LMM 재설계용,
-    nll = -log(clip(p_true_class, 1e-7, 1-1e-7))) + missrate_band(작업 C) +
+    nll = -log(clip(p_true_class, 1e-7, 1-1e-7))) + missrate_group(작업 C) +
     subject/patient/correct/prob_true_class/missrate/missrate_{block}(기존 컬럼 유지 —
     label_compare.py의 구버전 파이프라인(build_lmm_coformer_df/build_strategy_long_df)과
     호환). missrate_{block} 컬럼명은 grouping.BLOCKS 키 그대로 사용 — label_compare.
@@ -1185,14 +1185,14 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
     from ..augment.grouping import BLOCKS, compute_sample_missrate
     from ..augment.packing import parse_wstart_min, unpack_dense
     from ..models.coformer import CoFormerModule, RobotAIConfig, build_backbone
-    from .missing_rate import subject_missrate_band
+    from .pre_missing_rate import subject_missrate_group
 
     if target not in {"phq9", "gad7"}:
         raise ValueError(f"unsupported target: {target!r}")
     test_data_root = (Path(test_data_root) if test_data_root else
                       _paths.DATA_ROOT / "coformer" / target / "datasets" / "baseline")
     cfg_dir = Path(cfg_dir) if cfg_dir else _paths.REPO_ROOT / "configs" / "coformer"
-    out_dir = Path(out_dir) if out_dir else _paths.OUTPUTS_ROOT / "analysis" / "lmm_effect_size"
+    out_dir = Path(out_dir) if out_dir else _paths.OUTPUTS_ROOT / "analysis" / "test_dataset"
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(f"cuda:{gpu}" if torch.cuda.is_available() else "cpu")
 
@@ -1218,12 +1218,12 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
     test_idx = split[2]
     print(f"  test windows: {len(test_idx)}")
 
-    if missrate_band is None:
+    if missrate_group is None:
         mtm_baseline_root = _paths.DATA_ROOT / "mtm" / target / "datasets" / "baseline"
-        print(f"[*] computing subject missrate band from MTM baseline {mtm_baseline_root} "
-              f"(missing_rate.subject_missrate_band — must match grouping.split_low_high's "
-              f"own group_membership.json exactly, diff=0 verified via verify_missrate_band.py) ...")
-        missrate_band = subject_missrate_band(mtm_baseline_root, target)["missrate_band"].to_dict()
+        print(f"[*] computing subject missrate group from MTM baseline {mtm_baseline_root} "
+              f"(pre_missing_rate.subject_missrate_group — must match grouping.split_low_high's "
+              f"own group_membership.json exactly, diff=0 verified via pre_verify_missrate_group.py) ...")
+        missrate_group = subject_missrate_group(mtm_baseline_root, target)["missrate_group"].to_dict()
 
     # ── missrate: packed -> dense(N,T,C) NaN-grid -> compute_sample_missrate ──
     wstart_min = parse_wstart_min([smids[i] for i in test_idx])
@@ -1255,7 +1255,13 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
         setattr(fake_args, k, v)
 
     print(f"[*] loading checkpoint: {ckpt_path}")
-    model = CoFormerModule.load_from_checkpoint(str(ckpt_path), model=backbone, cfg=cfg, args=fake_args)
+    # map_location 필수: 체크포인트는 학습 당시의 물리 GPU(cuda:N)를 그대로 저장하므로,
+    # CUDA_VISIBLE_DEVICES로 GPU 개수가 다르게 보이는 프로세스에서 map_location 없이
+    # 로드하면 "Attempting to deserialize object on CUDA device N but
+    # torch.cuda.device_count() is M" 에러가 난다(label_compare._run_mtm_inference와
+    # 동일 문제/수정).
+    model = CoFormerModule.load_from_checkpoint(str(ckpt_path), model=backbone, cfg=cfg,
+                                                args=fake_args, map_location=device)
     model.to(device).eval()
 
     preds, labels, prob_true = [], [], []
@@ -1290,7 +1296,7 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
         "y_true": labels.astype(int),
         "p_true_class": prob_true,
         "nll": nll,
-        # 기존 스키마 유지 (label_compare.py 구버전 파이프라인 호환)
+        # 기존 스키마 유지 (pre_label_compare.py 구버전 파이프라인 호환)
         "subject": subject_id,
         "patient": labels.astype(int),
         "correct": (preds == labels).astype(int),
@@ -1298,10 +1304,10 @@ def generate_coformer_infer_for_lmm(ckpt_path, strategy, target, seed=None, test
         "missrate": win_missrate,
         **block_missrate,
     })
-    df["missrate_band"] = df["subject_id"].map(missrate_band)
-    n_unmatched = df["missrate_band"].isna().sum()
+    df["missrate_group"] = df["subject_id"].map(missrate_group)
+    n_unmatched = df["missrate_group"].isna().sum()
     if n_unmatched:
-        print(f"[!] missrate_band: {n_unmatched}개 window의 subject가 band 매핑에 없음 "
+        print(f"[!] missrate_group: {n_unmatched}개 window의 subject가 group 매핑에 없음 "
               f"(test_data_root 인구 집합 밖) — NaN으로 둠")
     if seed is not None:
         df["seed"] = seed  # ΔNLL을 같은 seed끼리 짝짓기 위함(교수님 지시, 0821) — build_lmm_input.py가 읽음

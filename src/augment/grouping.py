@@ -41,6 +41,7 @@ from ..paths import DATA_ROOT
 FEATURE_PERIODS_HOURS = {
     "hr": 1, "rr": 1, "core_temp": 1, "skin_temp": 1,
     "bp_sys": 1, "bp_dia": 1, "glucose": 1,
+    "gps_distance": 1,  # GPS 15분 샘플 4개 → 시간당 이동거리 (2026-10-28 추가, step0_gps_wide.py)
     "spo2": 24, "hrv": 24, "light_sensor": 24, "proximity": 24,
     "step": 24, "distance": 24, "screen_time": 24,
     "wake_time": 24, "sleep_time": 24, "deep_sleep_time": 24,
@@ -48,17 +49,35 @@ FEATURE_PERIODS_HOURS = {
     "EMA_Anxiety": 168, "EMA_Depression": 168, "EMA_Sleep": 168, "EMA_Stress": 168,
 }
 
-# 측정주기 그룹 (CLAUDE.md A~F, figure용 색/블록)
+# 측정주기 그룹 — 블록 접두사는 FEATURE_PERIODS_HOURS 의 주기이고, 그것이 곧
+# inject_group_aware() 의 주입 방식이다. 뒤쪽은 그 블록이 담는 채널 이름이다:
+#   H = 1h    -> burst 주입 (run-length + diurnal 재현). 단 within-cohesion >= 0.6 일 때만.
+#   D = 24h   -> 하루 bin Bernoulli
+#   W = 168h  -> 주 bin Bernoulli
+# 분기는 이름이 아니라 FEATURE_PERIODS_HOURS[블록 첫 feature] 로 판정하므로(inject.py,
+# profile.py, verify.py 모두 규칙 유도) 접두사는 사람이 읽기 위한 것이다 — 하지만 블록을
+# 옮기거나 추가할 때 접두사와 실제 주기가 어긋나지 않게 유지할 것.
+# 주의: p = FEATURE_PERIODS_HOURS[bfeats[0]] 이므로 한 블록 안 feature 의 주기는 동일해야 한다.
+#
+# 뒤쪽 채널 이름의 예외: D_step_sleep 은 9개 채널을 두 갈래(활동계 step/distance/screen_time,
+# 수면계 6종)의 대표 채널명으로만 적었다. 전부 적으면 라벨이 너무 길다. 이 블록은 내부 응집도가
+# 0.076 으로 임계값 0.6 에 한참 못 미쳐 주입 시 어차피 feature 단위로 쪼개지므로,
+# 이름이 블록 전체를 대표하지 않는 유일한 자리다(리포트 A-4 참고).
+#
+# 이름 이력: 2026-07-22 미팅 표기(A_hr_rr/B1_temp/B2_ppg/A_spo2/C_hrv/D_event/E_daily/F_ema)를
+# 쓰다가 2026-09-09 에 위 규칙으로 바꿨다. 옛 문자는 폐기된 두 세대 정의(A=1분, B=5분,
+# C=HRV 전용 -> C=light_sensor)의 잔재라 현재 데이터의 어떤 속성과도 대응하지 않았다.
 BLOCKS = {
-    "A_hr_rr": ["hr", "rr"],
-    "B1_temp": ["core_temp", "skin_temp"],
-    "B2_ppg": ["bp_sys", "bp_dia", "glucose"],
-    "A_spo2": ["spo2"],
-    "C_hrv": ["hrv"],
-    "D_event": ["light_sensor", "proximity"],
-    "E_daily": ["step", "distance", "screen_time", "wake_time", "sleep_time",
+    "H_hr_rr": ["hr", "rr"],
+    "H_temp": ["core_temp", "skin_temp"],
+    "H_bp_glucose": ["bp_sys", "bp_dia", "glucose"],
+    "H_gps": ["gps_distance"],  # 스마트폰 GPS. 결측 구조가 밴드 센서와 달라 별도 블록
+    "D_spo2": ["spo2"],
+    "D_hrv": ["hrv"],
+    "D_light_proximity": ["light_sensor", "proximity"],
+    "D_step_sleep": ["step", "distance", "screen_time", "wake_time", "sleep_time",
                 "deep_sleep_time", "rem_sleep_time", "light_sleep_time", "total_sleep_time"],
-    "F_ema": ["EMA_Anxiety", "EMA_Depression", "EMA_Sleep", "EMA_Stress"],
+    "W_ema": ["EMA_Anxiety", "EMA_Depression", "EMA_Sleep", "EMA_Stress"],
 }
 
 SEED = 42

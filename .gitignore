@@ -1,9 +1,10 @@
 # ── 데이터 (레포 밖, DATA_ROOT로 주입) ──
-dataset/
+data/
 *.npz
 *.npy
 *.h5
 *.parquet
+persona_prompts/
 
 # ── 학습 산출물 ──
 outputs/
@@ -36,4 +37,4 @@ venv/
 .claude/
 .vscode/
 .idea/
-.DS_Storedata/
+.DS_Store

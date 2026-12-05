@@ -1,17 +1,15 @@
 """
-missing_rate.py
+pre_missing_rate.py
 ===============
-논문 figure 생성 (전처리 배열 기준: 72슬롯 창, 1시간 집계, 1일 stride)
-
-  F3  주기성          시간축(A/B1/B2/C) + 요일축(D/E/F), 2행 4열
-  F4  feature별 분포  violin + mean±SEM
-  F5  누적분포        창 단위 결측률, low/high 컷 근거
-  F6  그룹 비교       설문 인스턴스 단위, PHQ-9 / 성별 / 연령
-  F8  동시결측        Spearman, grayscale
-  A1  subject 분포    24 feature 전체 histogram (appendix)
+논문 figure 생성 (전처리 배열 기준: 72슬롯 창, 1시간 집계, 1일 stride) — 데이터 자체의 결측 특성(라벨 무관)
+  F1  feature별 결측률   violin + mean±SEM                          -> plots/F1_feature_missing_rate.png
+  F2  주기성            시간축(A/B1/B2/C) + 요일축(D/E/F), 2행 4열   -> plots/F2_periodicity.png
+  F3  결측 구간 길이     한 번 비면 얼마나 오래 비는가               -> plots/F3_gap_duration.png
+  A1  subject 분포      24 feature 전체 histogram (appendix)         -> plots/A1_subject_hist.png
+라벨·인구집단별 비교(F4~F8)는 pre_demo_by_target.py 가 {target}/ 에 만든다.
 
 실행
-  python missing_rate.py [--data_root <배열폴더>] [--out_dir <출력>]
+  python pre_missing_rate.py [--data_root <배열폴더>] [--out_dir <출력>]
 """
 
 import json
@@ -20,34 +18,36 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib
-from scipy.stats import kruskal, mannwhitneyu, spearmanr, wilcoxon
+from scipy.stats import spearmanr, wilcoxon
 
 matplotlib.use("Agg")
 import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
-from scipy.stats import kruskal, mannwhitneyu, spearmanr
+
+# 그림 공통 글씨 크기 — 특히 축 눈금/라벨을 크게. 개별 그림에서 더 키울 때만 fontsize 를 준다.
+plt.rcParams.update({
+    "axes.titlesize": 20, "axes.labelsize": 19,
+    "xtick.labelsize": 17, "ytick.labelsize": 17,
+    "legend.fontsize": 17, "figure.titlesize": 22,
+})
+from scipy.stats import spearmanr
 
 # =====================================================================
 # 상수
 # =====================================================================
 
-GROUP_DEF = [
-    ("A",  "band, no fill",        ["hr", "rr"]),
-    ("B1", "band, no fill",        ["core_temp", "skin_temp"]),
-    ("B2", "band PPG, no fill",    ["bp_sys", "bp_dia", "glucose"]),
-    ("C",  "phone, no fill",       ["light_sensor"]),
-    ("D",  "band+phone, fill 24",  ["spo2", "hrv", "proximity"]),
-    ("E",  "band+phone, fill 24",  ["step", "distance", "screen_time", "wake_time",
-                                    "sleep_time", "deep_sleep_time", "rem_sleep_time",
-                                    "light_sleep_time", "total_sleep_time"]),
-    ("F",  "self-report, fill 168", ["EMA_Anxiety", "EMA_Depression",
-                                     "EMA_Sleep", "EMA_Stress"]),
-]
+# 블록 정의는 src/augment/grouping.BLOCKS 와 동일 (프로젝트 공통 8블록). 이름/순서/색 모두 여기서 파생.
+from ..augment.grouping import BLOCKS as _BLOCKS, FEATURE_PERIODS_HOURS as _PERIODS
+# 괄호 안은 수집원/기법만 — 주기는 블록 접두사(H/D/W)가 이미 말하므로 중복해서 적지 않는다.
+_BLOCK_DESC = {"H_hr_rr": "band", "H_temp": "band", "H_bp_glucose": "band PPG", "D_spo2": "band",
+               "D_hrv": "band", "D_light_proximity": "phone event", "D_step_sleep": "band+phone",
+               "W_ema": "self-report"}
+GROUP_DEF = [(g, _BLOCK_DESC[g], list(fs)) for g, fs in _BLOCKS.items()]
 _FEATURE_TO_GROUP = {f: g for g, _, fs in GROUP_DEF for f in fs}
 _GROUP_NAME = {g: name for g, name, _ in GROUP_DEF}
 _GROUP_ORDER = [g for g, _, _ in GROUP_DEF]
-_GROUP_COLORS = {"A": "#e74c3c", "B1": "#5dade2", "B2": "#154360",
-                 "C": "#9b59b6", "D": "#d35400", "E": "#27ae60", "F": "#34495e"}
+_GROUP_COLORS = {"H_hr_rr": "#e74c3c", "H_temp": "#5dade2", "H_bp_glucose": "#154360", "D_spo2": "#d35400",
+                 "D_hrv": "#16a085", "D_light_proximity": "#9b59b6", "D_step_sleep": "#27ae60", "W_ema": "#34495e"}
 _FEATURE_STYLE = {
     "hr": ("-", "o"), "rr": ((0, (6, 2)), "s"),
     "core_temp": ("-", "o"), "skin_temp": ((0, (6, 2)), "s"),
@@ -67,21 +67,29 @@ _FEATURE_STYLE = {
     "EMA_Sleep": ((0, (1, 2)), "^"), "EMA_Stress": ((0, (6, 2, 1, 2)), "D"),
 }
 
-# F3 패널 구성
-_HOUR_PANELS = [("A", ["hr", "rr"]),
-                ("B1", ["core_temp", "skin_temp"]),
-                ("B2", ["bp_sys", "bp_dia", "glucose"]),
-                ("C", ["light_sensor"])]
-_DOW_PANELS = [("D", GROUP_DEF[4][2]),
-               ("E", GROUP_DEF[5][2]),
-               ("F", GROUP_DEF[6][2])]
+# 결측률 산정 단위 — grouping.FEATURE_PERIODS_HOURS 단일 출처에서 유도한다. 이 값이 곧
+# 증강 주입 bin 이자 low/high 분할 기준이라, 그림/CSV 도 같은 단위로 재야 학습에 실제로
+# 쓰인 정의와 일치한다(2026-09-09 통일. 이전에는 light_sensor 를 1h, EMA 를 1일로 그려서
+# 주입 정의와 어긋나 있었다 — light_sensor 97.5% 는 1h 로 재서 나온 값이었다).
+_UNIT_LABEL = {1: "1 hour", 24: "1 day", 168: "1 week"}
+_FEAT_PERIOD = {f: _PERIODS[f] for fs in _BLOCKS.values() for f in fs}
+_HOURLY_FEATS = [f for f, p in _FEAT_PERIOD.items() if p == 1]
+_WEEKLY_FEATS = [f for f, p in _FEAT_PERIOD.items() if p == 168]
 
-_HOURLY_FEATS = [f for _, fs in _HOUR_PANELS for f in fs]
+# F2 패널 구성 — 시각 축은 1h 주기 블록, 요일 축은 그 외. 블록 주기가 곧 축을 정한다.
+_HOUR_PANELS = [(bn, list(fs)) for bn, fs in _BLOCKS.items() if _PERIODS[fs[0]] == 1]
+_DOW_PANELS = [(bn, list(fs)) for bn, fs in _BLOCKS.items() if _PERIODS[fs[0]] != 1]
+
+# F3 런길이는 주기 bin 이 아니라 raw 1h 슬롯 점유에서 재는 값이라 주기 정의와 무관하다.
+# light_sensor 는 D_light_proximity(24h bin)지만 "한 시간 찍히고 끊긴다"는 산발성 자체가 그 블록을
+# 24h 로 다루는 근거라 여기 남긴다. fill 이 적용되는 나머지 daily/weekly feature 는 제외 —
+# 하루/일주일치를 24/168 슬롯에 펼쳐 채우므로 gap 이 원래 의미를 갖지 않는다.
+_RUNLEN_FEATS = _HOURLY_FEATS + ["light_sensor"]
 _WINDOW_DAYS = 3
 _SLOTS_PER_HOUR_PER_WINDOW = _WINDOW_DAYS
 _DOW_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
-# F6 연령 구간. 20대만 따로 두면 환자 셀이 30명대로 떨어져 결론을 낼 수 없어
+# instance_meta 연령 구간. 20대만 따로 두면 환자 셀이 30명대로 떨어져 결론을 낼 수 없어
 # 20-39 로 묶었다.
 _AGE_BINS = [19, 39, 49, 59, 69, 120]
 _AGE_LABELS = ["20-39", "40-49", "50-59", "60-69", "70+"]
@@ -120,7 +128,8 @@ def accumulate(root: Path, chunk=4000):
     day_dow   subject x 7              요일별 창-일(day) 수  (obs_dow 의 분모용)
     obs_slot  subject x feature        전체 관측 슬롯 수
     obs_day   subject x feature        관측된 날 수
-    win_miss  window                   창 단위 전체 결측률   (F5, F6)
+    obs_win   subject x feature        관측이 1개 이상인 창 수 (주 단위 bin 분자)
+    win_miss  window                   창 단위 전체 결측률
     feat_miss window x feature         창 x feature 결측률   (F8)
     """
     root = Path(root)
@@ -141,6 +150,7 @@ def accumulate(root: Path, chunk=4000):
     day_dow = np.zeros((n_subj, 7), dtype=np.int64)
     obs_slot = np.zeros((n_subj, n_feat), dtype=np.int64)
     obs_day = np.zeros((n_subj, n_feat), dtype=np.int64)
+    obs_win = np.zeros((n_subj, n_feat), dtype=np.int64)
     n_win = np.zeros(n_subj, dtype=np.int64)
     win_miss = np.zeros(n, dtype=np.float32)
     feat_miss = np.zeros((n, n_feat), dtype=np.float32)
@@ -154,6 +164,9 @@ def accumulate(root: Path, chunk=4000):
 
         np.add.at(n_win, rows, 1)
         np.add.at(obs_slot, (rows, slice(None)), O.sum(axis=2))
+        # 주 단위 bin: 창(72h)이 168h bin 안에 통째로 들어가 창당 bin 이 1개다
+        # -> "그 창에 관측이 하나라도 있는가"가 곧 bin 관측 여부.
+        np.add.at(obs_win, (rows, slice(None)), (O.sum(axis=2) > 0).astype(np.int64))
         win_miss[s:e] = 1.0 - O.sum(axis=(1, 2)) / float(n_feat * n_slot)
         feat_miss[s:e] = 1.0 - O.sum(axis=2) / float(n_slot)
 
@@ -177,25 +190,26 @@ def accumulate(root: Path, chunk=4000):
 
     return dict(cols=cols, subjects=uniq, subjects_per_window=subjects, obs_hour=obs_hour,
                 obs_dow=obs_dow, day_dow=day_dow, obs_slot=obs_slot, obs_day=obs_day,
+                obs_win=obs_win,
                 n_win=n_win, win_miss=win_miss, feat_miss=feat_miss, n_windows=n, n_slot=n_slot)
 
 
-def subject_missrate_band(mtm_baseline_root, target):
-    """subject별 low/high missrate band — grouping.split_low_high()가 group_membership.json
+def subject_missrate_group(mtm_baseline_root, target):
+    """subject별 low/high missrate group — grouping.split_low_high()가 group_membership.json
     을 만들 때 쓴 것과 **동일한 원본 데이터(MTM baseline dense npz)에 동일 계산**(mask=
     np.isnan(X) -> grouping.compute_sample_missrate -> subject로 평균 -> rank-based median
     split: 정렬 후 앞 절반=low)을 그대로 재현한다. 필터용 라벨일 뿐 LMM 요인이 아니다
     (작업 0821 C).
 
-    구현 이력: 처음엔 missing_rate.py 자체(accumulate()/win_miss, raw slot 단위)로 계산했으나
-    group_membership.json 대비 148/2789명(5.3%) 불일치(verify_missrate_band.py, 0821).
+    구현 이력: 처음엔 pre_missing_rate.py 자체(accumulate()/win_miss, raw slot 단위)로 계산했으나
+    group_membership.json 대비 148/2789명(5.3%) 불일치(pre_verify_missrate_group.py, 0821).
     grouping.compute_sample_missrate 기반으로 바꿨지만 소스를 CoFormer packed baseline(
     packed->dense 재구성 경유)으로 뒀더니 162/2789명(5.8%)로 오히려 더 벌어졌다 — 포맷
     차이가 원인이 아니라 packed<->dense 왕복 자체가 값을 살짝 바꾼다는 뜻. "학습 조건
     정의와 평가 표본 정의가 갈라지면 안 된다"는 요구를 만족하는 유일한 방법은 재구성을
     거치지 않고 group_membership.json을 만든 바로 그 MTM baseline npz에서 바로 계산하는
     것 — 이러면 grouping.split_low_high와 완전히 같은 코드가 완전히 같은 데이터에 도니
-    diff=0이 수학적으로 보장된다(verify_missrate_band.py로 재검증할 것).
+    diff=0이 수학적으로 보장된다(verify_missrate_group.py로 재검증할 것).
 
     mtm_baseline_root: DATA_ROOT/mtm/{target}/datasets/baseline (dense npz — grouping.
     split_low_high가 읽는 것과 동일 경로/포맷). target: "phq9"|"gad7" — processed_data/
@@ -225,9 +239,9 @@ def subject_missrate_band(mtm_baseline_root, target):
     ranked = subj_missrate.sort_values(kind="stable")
     half = len(ranked) // 2
     low_subjects = set(ranked.index[:half])
-    band = pd.Series(np.where(subj_missrate.index.isin(low_subjects), "low", "high"),
-                     index=subj_missrate.index, name="missrate_band")
-    return pd.DataFrame({"missrate": subj_missrate, "missrate_band": band})
+    group = pd.Series(np.where(subj_missrate.index.isin(low_subjects), "low", "high"),
+                     index=subj_missrate.index, name="missrate_group")
+    return pd.DataFrame({"missrate": subj_missrate, "missrate_group": group})
 
 
 def build_tables(acc):
@@ -236,15 +250,19 @@ def build_tables(acc):
 
     miss_h = 1.0 - acc["obs_slot"] / (n_win[:, None] * acc["n_slot"])
     miss_d = 1.0 - acc["obs_day"] / (n_win[:, None] * _WINDOW_DAYS)
+    miss_w = 1.0 - acc["obs_win"] / n_win[:, None]
+    by_period = {1: miss_h, 24: miss_d, 168: miss_w}
 
     rows = []
     for j, f in enumerate(cols):
-        unit = "1 hour" if f in _HOURLY_FEATS else "1 day"
-        mr = miss_h[:, j] if f in _HOURLY_FEATS else miss_d[:, j]
+        period = _FEAT_PERIOD[f]
+        mr = by_period[period][:, j]
         never = acc["obs_slot"][:, j] == 0
-        rows.append(pd.DataFrame({"subject_id": uniq, "feature": f, "unit": unit,
+        rows.append(pd.DataFrame({"subject_id": uniq, "feature": f,
+                                  "unit": _UNIT_LABEL[period],
                                   "missing_rate": mr, "missing_rate_hourly": miss_h[:, j],
                                   "missing_rate_daily": miss_d[:, j],
+                                  "missing_rate_weekly": miss_w[:, j],
                                   "never_measured": never}))
     subj_tab = pd.concat(rows, ignore_index=True)
 
@@ -293,7 +311,7 @@ def dow_frame(acc):
 
 
 def load_instance_meta(root: Path):
-    """설문 인스턴스 단위 메타 (F6 용).
+    """설문 인스턴스 단위 메타 (instance_meta.csv 용).
 
     sample_id 는 `{subject}_{설문일}_{before|after}_{split}_{k}` 형태다.
     앞 두 토큰이 하나의 설문 인스턴스를 가리키고, 그 안에서 PHQ-9 라벨은
@@ -356,10 +374,6 @@ def _declutter(items, gap, lo, hi):
     return out
 
 
-def _sig_mark(p):
-    return "***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else "n.s."))
-
-
 def _panel_curves(ax, grp, feats, table, key, n_x):
     """실선=mean, 에러바=SEM.
 
@@ -380,59 +394,79 @@ def _panel_curves(ax, grp, feats, table, key, n_x):
         ends.append([f, float(y[-1])])
     ax.set_ylim(0, 1)
     ax.grid(alpha=0.3)
-    ax.set_title(grp, weight="bold", color=color, fontsize=18)
+    ax.set_title(grp, weight="bold", color=color, fontsize=21)
     for f, ylab in _declutter(ends, gap=0.075, lo=0.03, hi=0.97):
         ax.text(n_x - 0.6, ylab, f, color=color, fontsize=18, weight="bold",
                 va="center", ha="left", clip_on=False,
                 path_effects=[pe.withStroke(linewidth=3, foreground="white")])
 
 
-def _group_panel(ax, values, labels, colors, title):
-    """violin + mean±SEM + n. 두 그룹이면 Mann-Whitney, 셋 이상이면 Kruskal-Wallis.
+# =====================================================================
+# 블록 근거 — subject 단위 동시결측 상관 (그림 없음, 논문 인용용 CSV)
+# =====================================================================
 
-    앞선 분석과 같은 비모수 계열로 통일한다."""
-    x = np.arange(len(values))
-    parts = ax.violinplot(values, positions=x, widths=0.75,
-                          showextrema=False, showmedians=False, showmeans=False)
-    for body, c in zip(parts["bodies"], colors):
-        body.set_facecolor(c)
-        body.set_edgecolor("black")
-        body.set_linewidth(0.6)
-        body.set_alpha(0.7)
+def block_comissing_corr(subj_tab, out_dir):
+    """subject x feature 결측률(각 feature 고유 단위)의 Spearman 상관으로 블록 묶음이
+    데이터에 의해 지지되는지 확인한다.
 
-    means = [float(np.mean(v)) for v in values]
-    sems = [float(np.std(v, ddof=1) / np.sqrt(len(v))) for v in values]
-    ax.errorbar(x, means, yerr=sems, fmt="o", color="black", markersize=5,
-                capsize=4, linewidth=1.6, zorder=3)
+    블록은 "함께 결측되는 채널끼리 묶는다"는 전제 위에 서 있고(같은 기기/같은 동기화 경로),
+    증강 주입도 블록 단위로 목표 결측률을 잡으므로 그 전제가 실제로 성립하는지 수치로
+    남긴다. 값이 이미 정해진 블록을 바꾸는 데 쓰는 게 아니라(블록을 바꾸면 증강 프로파일이
+    바뀌어 재학습이 필요하다), 블록 평균을 대표값으로 써도 되는지 판단하는 근거다.
 
-    if len(values) == 2:
-        stat, p = mannwhitneyu(values[0], values[1], alternative="two-sided")
-    else:
-        stat, p = kruskal(*values)
+    두 파일을 쓴다:
+      block_comissing_corr.csv     24x24 Spearman 상관행렬 (wide)
+      block_cohesion_summary.csv   블록별 내부 평균 r / 최약 내부 쌍 / 블록 밖 최강 상관
+    """
+    out_dir = Path(out_dir)
+    order = [f for fs in _BLOCKS.values() for f in fs]
+    wide = subj_tab.pivot(index="subject_id", columns="feature", values="missing_rate")[order]
+    corr = wide.corr(method="spearman")
+    corr.round(4).to_csv(out_dir / "block_comissing_corr.csv", encoding="utf-8-sig")
 
-    ax.set_xticks(x)
-    ax.set_xticklabels([f"{l}\n(n={len(v):,})" for l, v in zip(labels, values)], fontsize=10)
-    ax.set_ylim(0, 1)
-    ax.grid(alpha=0.3, axis="y")
-    ax.set_title(title, fontsize=13, weight="bold")
-    return {"comparison": title, "statistic": float(stat), "p_value": float(p),
-            "groups": "|".join(map(str, labels)),
-            "n": "|".join(str(len(v)) for v in values),
-            "mean": "|".join(f"{m:.4f}" for m in means),
-            "sem": "|".join(f"{s:.4f}" for s in sems)}
+    rows = []
+    for bn, fs in _BLOCKS.items():
+        fs = list(fs)
+        inside = corr.loc[fs, fs].values
+        if len(fs) > 1:
+            iu = np.triu_indices(len(fs), 1)
+            vals = inside[iu]
+            k = int(vals.argmin())
+            i, j = iu[0][k], iu[1][k]
+            within_mean, within_min = float(vals.mean()), float(vals.min())
+            min_pair = f"{fs[i]}~{fs[j]}"
+        else:
+            within_mean = within_min = np.nan
+            min_pair = ""
+        outside_cols = [f for f in order if f not in fs]
+        out = corr.loc[fs, outside_cols]
+        oi, oj = np.unravel_index(int(out.values.argmax()), out.shape)
+        rows.append({"block": bn, "n_feature": len(fs),
+                     "within_mean_r": within_mean, "within_min_r": within_min,
+                     "within_min_pair": min_pair,
+                     "max_outside_r": float(out.values[oi, oj]),
+                     "max_outside_pair": f"{out.index[oi]}~{out.columns[oj]}",
+                     # 내부 최약 < 외부 최강 이면 그 블록은 상관만으로는 지지되지 않는다.
+                     "supported": bool(len(fs) > 1 and within_min >= out.values[oi, oj])})
+    summary = pd.DataFrame(rows)
+    summary.to_csv(out_dir / "block_cohesion_summary.csv", index=False, encoding="utf-8-sig")
+    return corr, summary
 
 
 # =====================================================================
 # F3 — 주기성 (시간축 + 요일축)
 # =====================================================================
 
-def fig3_periodicity(hour_df, dow_df, n_subjects, n_windows, out_png):
-    fig, axes = plt.subplots(2, 4, figsize=(27, 12))
+def fig2_periodicity(hour_df, dow_df, n_subjects, n_windows, out_png):
+    # 두 축의 패널 수는 블록 주기에서 결정되므로 열 수도 거기서 맞춘다.
+    ncol = max(len(_HOUR_PANELS), len(_DOW_PANELS))
+    fig, axes = plt.subplots(2, ncol, figsize=(6.6 * ncol, 12))
 
     for c, (grp, feats) in enumerate(_HOUR_PANELS):
         ax = axes[0, c]
         _panel_curves(ax, grp, feats, hour_df, "hour", 24)
         _hour_ticks(ax, step=6)
+        ax.tick_params(axis="x", labelsize=14)
         ax.set_xlabel("Time of day")
         if c == 0:
             ax.set_ylabel("Missing rate")
@@ -442,18 +476,22 @@ def fig3_periodicity(hour_df, dow_df, n_subjects, n_windows, out_png):
         _panel_curves(ax, grp, feats, dow_df, "dow", 7)
         ax.set_xlim(-0.4, 6.4)
         ax.set_xticks(range(7))
-        ax.set_xticklabels(_DOW_LABELS)
+        ax.set_xticklabels(_DOW_LABELS, fontsize=14)
         ax.set_xlabel("Day of week")
         if c == 0:
             ax.set_ylabel("Missing rate")
-    axes[1, 3].axis("off")
+    for c in range(len(_HOUR_PANELS), ncol):
+        axes[0, c].axis("off")
+    for c in range(len(_DOW_PANELS), ncol):
+        axes[1, c].axis("off")
 
-    axes[0, 0].annotate("Hourly features", xy=(-0.30, 0.5), xycoords="axes fraction",
-                        rotation=90, va="center", ha="center", weight="bold", fontsize=18)
-    axes[1, 0].annotate("Daily / weekly features", xy=(-0.30, 0.5), xycoords="axes fraction",
-                        rotation=90, va="center", ha="center", weight="bold", fontsize=18)
-    fig.suptitle("Missing rate across groups", weight="bold", fontsize=18)
-    plt.tight_layout(rect=(0.01, 0, 0.99, 0.92), w_pad=4.5)
+    # 행 제목은 y축 라벨보다 더 바깥에. 눈금 글씨가 커지면 -0.30 에서 라벨과 겹친다.
+    axes[0, 0].annotate("Hourly features", xy=(-0.52, 0.5), xycoords="axes fraction",
+                        rotation=90, va="center", ha="center", weight="bold", fontsize=23)
+    axes[1, 0].annotate("Daily / weekly features", xy=(-0.52, 0.5), xycoords="axes fraction",
+                        rotation=90, va="center", ha="center", weight="bold", fontsize=23)
+    fig.suptitle("Missing rate across groups", weight="bold", fontsize=28)
+    plt.tight_layout(rect=(0.04, 0, 0.99, 0.93), w_pad=2.2)
     plt.savefig(out_png, dpi=120, bbox_inches="tight")
     plt.close()
 
@@ -462,7 +500,7 @@ def fig3_periodicity(hour_df, dow_df, n_subjects, n_windows, out_png):
 # F4 — feature별 결측률 분포
 # =====================================================================
 
-def fig4_distribution(subj_tab, agg, n_subjects, n_windows, out_png):
+def fig1_feature_missing_rate(subj_tab, agg, n_subjects, n_windows, out_png):
     feats = list(agg["feature"])
     data = [subj_tab.loc[subj_tab["feature"] == f, "missing_rate"].dropna().values
             for f in feats]
@@ -484,14 +522,15 @@ def fig4_distribution(subj_tab, agg, n_subjects, n_windows, out_png):
     ax.set_xticklabels(agg["feature"], rotation=45, ha="right")
     ax.set_ylabel("Missing rate")
     ax.set_xlabel("Feature (measurement unit)")
+    ax.tick_params(axis="x", labelsize=14)
     ax.set_ylim(0, 1.0)
     ax.grid(alpha=0.3, axis="y")
-    ax.set_title("Missing rate by feature", weight="bold", fontsize=18)
+    ax.set_title("Missing rate by feature", weight="bold", fontsize=24)
     legend = [plt.Rectangle((0, 0), 1, 1, fc=_GROUP_COLORS[g], edgecolor="black",
                             label=f"{g} ({_GROUP_NAME[g]})") for g in _GROUP_ORDER]
     # 범례는 축 밖으로. 안에 두면 결측률이 높은 feature 의 바이올린 상단을 가림
     ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(1.01, 1.0),
-              framealpha=0.95, fontsize=18)
+              framealpha=0.95, fontsize=19)
     plt.tight_layout()
     plt.savefig(out_png, dpi=120, bbox_inches="tight")
     plt.close()
@@ -501,73 +540,6 @@ def fig4_distribution(subj_tab, agg, n_subjects, n_windows, out_png):
 # F5 — 창 단위 결측률 누적분포 (low/high 컷 근거)
 # =====================================================================
 
-def fig5_cumulative(win_miss, out_png):
-    v = np.sort(win_miss.astype(np.float64))
-    n = len(v)
-    cdf = np.arange(1, n + 1) / n
-    med = float(np.median(v))
-
-    fig, ax = plt.subplots(figsize=(9, 6.5))
-    ax.plot(v, cdf, color="#2c3e50", linewidth=2.2)
-    ax.axhline(0.5, color="#7f8c8d", linestyle=(0, (4, 3)), linewidth=1.4)
-    ax.axvline(med, color="#7f8c8d", linestyle=(0, (4, 3)), linewidth=1.4)
-    ax.plot([med], [0.5], "o", color="#c0392b", markersize=7, zorder=3)
-    ax.annotate(f"median = {med:.3f}", xy=(med, 0.5), xytext=(med + 0.04, 0.38),
-                fontsize=18, weight="bold", color="#c0392b")
-
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-    ax.set_xlabel("Window-level missing rate  (per 72h window, all features)")
-    ax.set_ylabel("Cumulative proportion of windows")
-    ax.grid(alpha=0.3)
-    ax.set_title("Cumulative distribution of window-level missing rate",
-             weight="bold", fontsize=18)
-    plt.tight_layout()
-    plt.savefig(out_png, dpi=120, bbox_inches="tight")
-    plt.close()
-    return med
-
-
-# =====================================================================
-# F6 — 그룹 간 결측률 비교 (PHQ-9 / 성별 / 연령)
-# =====================================================================
-
-def fig6_groups(acc, root, meta, out_png):
-    """설문 인스턴스 단위 결측률을 PHQ-9 / 성별 / 연령으로 비교.
-
-    한 인스턴스에 평균 15.7 개의 창이 딸려 있으므로 창 결측률의 평균을 낸다.
-    subject 단위로 집계하면 라벨이 하나로 정해지지 않고, 창 단위로 두면
-    같은 설문에서 나온 창들이 독립이 아니어서 n 이 부풀려진다."""
-    sid = json.loads((Path(root) / "sample_ids.json").read_text())
-    inst = np.array(["_".join(s.split("_")[:2]) for s in sid], dtype=object)
-    per_inst = (pd.DataFrame({"instance_id": inst, "missing_rate": acc["win_miss"]})
-                .groupby("instance_id", as_index=False)["missing_rate"].mean())
-    d = meta.merge(per_inst, on="instance_id")
-
-    fig, axes = plt.subplots(1, 3, figsize=(19, 6.2),
-                             gridspec_kw={"width_ratios": [1, 1, 2.1]})
-    stats = []
-
-    vals = [d.loc[d["phq9_label"] == g, "missing_rate"].values
-            for g in ["Control", "Depressed"]]
-    stats.append(_group_panel(axes[0], vals, ["Control", "Depressed"],
-                              ["#95a5a6", "#c0392b"], "PHQ-9 group"))
-    axes[0].set_ylabel("Missing rate  (survey instance, all features)")
-
-    vals = [d.loc[d["sex_label"] == g, "missing_rate"].values for g in ["Female", "Male"]]
-    stats.append(_group_panel(axes[1], vals, ["Female", "Male"],
-                              ["#8e44ad", "#2980b9"], "Sex"))
-
-    vals = [d.loc[d["age_group"] == g, "missing_rate"].values for g in _AGE_LABELS]
-    cmap = plt.get_cmap("YlGnBu")
-    cols = [cmap(0.30 + 0.13 * i) for i in range(len(_AGE_LABELS))]
-    stats.append(_group_panel(axes[2], vals, _AGE_LABELS, cols, "Age group"))
-
-    fig.suptitle("Missing Rate Across Groups" ,weight="bold", fontsize=18)
-    plt.tight_layout(rect=(0, 0, 1, 0.90))
-    plt.savefig(out_png, dpi=120, bbox_inches="tight")
-    plt.close()
-    return pd.DataFrame(stats)
 
 # =====================================================================
 # F7 — 결측 gap / 관측 duration 길이 분포
@@ -580,11 +552,14 @@ def collect_runs(root: Path, chunk=2000, max_windows=30000, seed=0):
     관측이다. 실제 시각 time[f,j] 를 창 시작 기준 슬롯 번호로 되돌려
     72칸짜리 점유 배열을 복원한 뒤 런 길이를 센다.
 
-    fill 이 적용된 D/E/F 는 제외한다. 하루/일주일치를 24/168 슬롯에 펼쳐
-    채우므로 gap 이 원래 의미를 갖지 않는다."""
+    대상은 _RUNLEN_FEATS (1h 주기 feature 7종 + light_sensor). 주기 bin 이 아니라 raw
+    슬롯 점유를 세는 값이라 결측률 산정 단위와는 별개다. 나머지 daily/weekly feature 는
+    하루/일주일치를 24/168 슬롯에 펼쳐 채우므로 gap 이 원래 의미를 갖지 않아 제외한다.
+    light_sensor 는 하루 블록이지만 chunk 원본에서 fill 되지 않은 채 슬롯의 3% 에만
+    찍혀 있어 런 길이가 실제 의미를 갖는다 — F3 그림에서는 빼고 CSV 에만 남긴다."""
     root = Path(root)
     cols = [canonical(c) for c in json.loads((root / "feature_columns.json").read_text())]
-    idx = [cols.index(f) for f in _HOURLY_FEATS]
+    idx = [cols.index(f) for f in _RUNLEN_FEATS]
 
     time = np.load(root / "time.npy", mmap_mode="r")
     n, _, n_slot = time.shape
@@ -604,7 +579,7 @@ def collect_runs(root: Path, chunk=2000, max_windows=30000, seed=0):
         ok = (slot >= 0) & (slot < n_slot)
         occ[w[ok], f[ok], slot[ok]] = True
 
-        for fi, fname in enumerate(_HOURLY_FEATS):
+        for fi, fname in enumerate(_RUNLEN_FEATS):
             o = occ[:, fi, :]
             # 창 경계에서 잘린 런은 실제 길이를 알 수 없으므로 버린다.
             pad = np.zeros((b, 1), dtype=bool)
@@ -639,60 +614,61 @@ def _clip_violin(parts, data, pad=0.5):
         xy[:, 1] = np.clip(xy[:, 1], lo, hi)
 
 
-def fig7_gap_duration(runs, out_png):
+def fig3_gap_duration(runs, out_png):
     """feature 별로 결측 gap 과 관측 duration 의 길이 분포를 나란히 본다.
 
     관심사는 세그먼트 개수가 아니라 길이 분포라 histogram 대신 violin 을 쓴다.
     창이 72시간이므로 축도 72까지 열어 둔다."""
+    # 그림에는 1시간 주기 feature 만. 조도는 하루 블록(D_light_proximity)이라 여기 넣으면
+    # "1시간 주기 feature 의 런 길이" 라는 이 그림의 정의와 어긋난다 — 다만 raw 슬롯이
+    # 실제로 얼마나 흩어져 있는지는 근거로 쓸 값이라 run_length_stats.csv 에는 남긴다.
     feats = _HOURLY_FEATS
     x = np.arange(len(feats))
     off = 0.19
 
-    fig, ax = plt.subplots(figsize=(15, 7))
-    for kind, shift, alpha in [("Missing", -off, 0.85), ("Observed", off, 0.45)]:
+    fig, ax = plt.subplots(figsize=(16, 7))
+    # gap 과 duration 은 "같은 색의 진하기 차이" 로 구분하면 블록 색이 어두운 쪽
+    # (H_bp_glucose)에서 연한 버전이 다른 블록 색과 헷갈린다. 채움/테두리로 나눠서
+    # 색조는 블록 그대로 두고 두 종류만 형태로 구분한다.
+    for kind, shift, filled in [("Missing", -off, True), ("Observed", off, False)]:
         data = [runs.loc[(runs["feature"] == f) & (runs["kind"] == kind),
                          "length"].values for f in feats]
         parts = ax.violinplot(data, positions=x + shift, widths=0.34,
                               showextrema=False, showmedians=False)
         for body, f in zip(parts["bodies"], feats):
-            body.set_facecolor(_GROUP_COLORS[_FEATURE_TO_GROUP[f]])
-            body.set_edgecolor("black")
-            body.set_linewidth(0.6)
-            body.set_alpha(alpha)
+            color = _GROUP_COLORS[_FEATURE_TO_GROUP[f]]
+            body.set_facecolor(color if filled else "white")
+            body.set_edgecolor(color)
+            body.set_linewidth(1.0 if filled else 2.2)
+            body.set_alpha(0.92 if filled else 1.0)
         _clip_violin(parts, data)
 
-        # 분포가 한쪽으로 크게 치우쳐 평균만으로는 형태가 드러나지 않으므로
-        # 사분위와 p90 을 함께 얹는다.
+        # 분포가 한쪽으로 크게 치우쳐 있어 중앙 50% 구간만 얹어 형태를 잡아준다.
         for xi, v in zip(x + shift, data):
             if not len(v):
                 continue
-            q1, med, q3 = np.percentile(v, [25, 50, 75])
-            p90 = np.percentile(v, 90)
-            ax.vlines(xi, q1, q3, color="black", linewidth=4, alpha=0.8, zorder=3)
-            ax.plot(xi, med, "o", color="white", markersize=3.5,
-                    markeredgecolor="black", markeredgewidth=0.8, zorder=4)
-            ax.plot(xi, p90, "_", color="black", markersize=9,
-                    markeredgewidth=1.4, zorder=4)
+            q1, q3 = np.percentile(v, [25, 75])
+            ax.vlines(xi, q1, q3, color="black", linewidth=4, alpha=0.75, zorder=3)
 
     ax.set_xticks(x)
-    ax.set_xticklabels(feats, rotation=30, ha="right")
+    ax.set_xticklabels(feats, rotation=30, ha="right", fontsize=18)
+    ax.tick_params(axis="y", labelsize=18)
     ax.set_ylim(0, 72)
     ax.set_yticks(range(0, 73, 12))
-    ax.set_ylabel("Run length (hours)")
-    ax.set_xlabel("Feature")
+    ax.set_ylabel("Run length (hours)", fontsize=21)
+    ax.set_xlabel("Feature", fontsize=21)
     ax.grid(alpha=0.3, axis="y")
 
-    handles = [plt.Rectangle((0, 0), 1, 1, fc="#7f8c8d", ec="black", alpha=0.85,
+    handles = [plt.Rectangle((0, 0), 1, 1, fc="#7f8c8d", ec="#7f8c8d", lw=1.0, alpha=0.92,
                              label="Missing gap"),
-               plt.Rectangle((0, 0), 1, 1, fc="#7f8c8d", ec="black", alpha=0.45,
+               plt.Rectangle((0, 0), 1, 1, fc="white", ec="#7f8c8d", lw=2.2,
                              label="Observed duration"),
-               plt.Line2D([], [], color="black", linewidth=4, alpha=0.8, label="IQR"),
-               plt.Line2D([], [], color="white", marker="o", linestyle="none",
-                          markeredgecolor="black", markersize=5, label="median"),
-               plt.Line2D([], [], color="black", marker="_", linestyle="none",
-                          markersize=9, label="p90")]
-    ax.legend(handles=handles, loc="upper right", framealpha=0.95, ncol=2, fontsize=18)
-    ax.set_title("Co-missingness across features", weight="bold", fontsize=18, pad=22)
+               plt.Line2D([], [], color="black", linewidth=4, alpha=0.75, label="IQR")]
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1.0),
+              frameon=False, fontsize=17, handlelength=1.8, handleheight=1.4,
+              labelspacing=0.9, borderaxespad=0)
+    ax.set_title("Missing gap and observed duration by feature",
+                 weight="bold", fontsize=24, pad=18)
     plt.tight_layout()
     plt.savefig(out_png, dpi=120, bbox_inches="tight")
     plt.close()
@@ -707,92 +683,6 @@ def fig7_gap_duration(runs, out_png):
 # =====================================================================
 # T1a — 설문 전/후 결측률
 # =====================================================================
-
-def fig_t1a_before_after(acc, root, meta, out_png):
-    """같은 설문 인스턴스의 before 창과 after 창을 짝지어 비교한다.
-
-    sample_id 의 세 번째 토큰이 before/after 다. 한 설문을 기준으로 앞쪽
-    72시간과 뒤쪽 72시간이 나뉘므로, 설문에 응답한 시점 전후로 착용 행동이
-    달라지는지 볼 수 있다. 같은 인스턴스 안의 쌍이라 대응표본이고,
-    Wilcoxon signed-rank 로 검정한다."""
-    sid = json.loads((Path(root) / "sample_ids.json").read_text())
-    parts = [s.split("_") for s in sid]
-    inst = np.array(["_".join(p[:2]) for p in parts], dtype=object)
-    side = np.array([p[2] for p in parts], dtype=object)
-
-    df = pd.DataFrame({"instance_id": inst, "side": side,
-                       "missing_rate": acc["win_miss"]})
-    df = df[df["side"].isin(["before", "after"])]
-    piv = (df.groupby(["instance_id", "side"])["missing_rate"].mean()
-             .unstack("side").dropna())
-    piv = piv.join(meta.set_index("instance_id")[["phq9_label"]], how="inner")
-
-    stat, p = wilcoxon(piv["before"].values, piv["after"].values)
-    diff = piv["after"] - piv["before"]
-
-    fig, axes = plt.subplots(1, 2, figsize=(13.5, 6),
-                             gridspec_kw={"width_ratios": [1, 1.15]})
-
-    ax = axes[0]
-    data = [piv["before"].values, piv["after"].values]
-    vp = ax.violinplot(data, positions=[0, 1], widths=0.7,
-                       showextrema=False, showmedians=False)
-    for body, c in zip(vp["bodies"], ["#16a085", "#d35400"]):
-        body.set_facecolor(c)
-        body.set_edgecolor("black")
-        body.set_linewidth(0.6)
-        body.set_alpha(0.7)
-    for xi, v in zip([0, 1], data):
-        q1, med, q3 = np.percentile(v, [25, 50, 75])
-        ax.vlines(xi, q1, q3, color="black", linewidth=4, alpha=0.8, zorder=3)
-        ax.plot(xi, med, "o", color="white", markersize=4,
-                markeredgecolor="black", markeredgewidth=0.8, zorder=4)
-    ax.set_xticks([0, 1])
-    ax.set_xticklabels(["Before survey", "After survey"])
-    ax.set_ylim(0, 1)
-    ax.set_ylabel("Missing rate  (72h window)")
-    ax.grid(alpha=0.3, axis="y")
-    ax.set_title(f"Paired comparison  (n={len(piv):,} instances)\n"
-                 f"Wilcoxon W = {stat:,.0f},  p = {p:.2e}  {_sig_mark(p)}",
-                 fontsize=18, weight="bold")
-
-    ax = axes[1]
-    ax.hist(diff, bins=np.linspace(-1, 1, 61), color="#7f8c8d",
-            edgecolor="black", linewidth=0.5, alpha=0.85)
-    ax.axvline(0, color="black", linewidth=1.4)
-    ax.axvline(float(diff.median()), color="#c0392b", linewidth=1.8,
-               linestyle=(0, (4, 3)))
-    ax.annotate(f"median Δ = {diff.median():+.3f}",
-                xy=(diff.median(), ax.get_ylim()[1] * 0.9),
-                xytext=(6, 0), textcoords="offset points",
-                color="#c0392b", weight="bold", fontsize=18)
-    ax.set_xlim(-1, 1)
-    ax.set_xlabel("Δ missing rate  (after − before)")
-    ax.set_ylabel("Survey instances")
-    ax.grid(alpha=0.3, axis="y")
-    ax.set_title("Within-instance change", fontsize=18, weight="bold")
-
-    fig.suptitle("Subject-level missing rate distribution", weight="bold", fontsize=18)
-    plt.tight_layout(rect=(0, 0, 1, 0.93))
-    plt.savefig(out_png, dpi=120, bbox_inches="tight")
-    plt.close()
-
-    rows = [{"group": "All", "n": len(piv),
-             "mean_before": float(piv["before"].mean()),
-             "mean_after": float(piv["after"].mean()),
-             "median_diff": float(diff.median()),
-             "wilcoxon_W": float(stat), "p_value": float(p)}]
-    for g in ["Control", "Depressed"]:
-        sub = piv[piv["phq9_label"] == g]
-        if len(sub) < 10:
-            continue
-        s2, p2 = wilcoxon(sub["before"].values, sub["after"].values)
-        rows.append({"group": g, "n": len(sub),
-                     "mean_before": float(sub["before"].mean()),
-                     "mean_after": float(sub["after"].mean()),
-                     "median_diff": float((sub["after"] - sub["before"]).median()),
-                     "wilcoxon_W": float(s2), "p_value": float(p2)})
-    return pd.DataFrame(rows)
 
 
 # =====================================================================
@@ -811,47 +701,6 @@ def spearman_matrix(M: np.ndarray) -> np.ndarray:
     R = np.nan_to_num(rho, nan=0.0)
     np.fill_diagonal(R, 1.0)
     return R
-
-
-def fig8_comissing(acc, out_png, max_rows=40000, seed=0):
-    cols = acc["cols"]
-    order = sorted_features(cols)
-    idx = [cols.index(f) for f in order]
-    M = acc["feat_miss"][:, idx]
-    if M.shape[0] > max_rows:
-        rng = np.random.default_rng(seed)
-        M = M[rng.choice(M.shape[0], max_rows, replace=False)]
-    R = spearman_matrix(M.astype(np.float64))
-
-    fig, ax = plt.subplots(figsize=(13, 11.5))
-    im = ax.imshow(np.abs(R), cmap="Greys", vmin=0, vmax=1)
-    ax.set_xticks(range(len(order)))
-    ax.set_yticks(range(len(order)))
-    ax.set_xticklabels(order, rotation=45, ha="right", fontsize=18)
-    ax.set_yticklabels(order, fontsize=18)
-
-    # 블록은 축 옆 별도 색 바로 표시한다. 히트맵 본체에 색을 쓰면 상관 강도와
-    # 블록 구분이 같은 채널을 놓고 다투기 때문에 grayscale 을 유지한다.
-    for i, f in enumerate(order):
-        c = _GROUP_COLORS[_FEATURE_TO_GROUP[f]]
-        ax.add_patch(plt.Rectangle((-1.6, i - 0.5), 0.8, 1.0, color=c,
-                                   clip_on=False, transform=ax.transData))
-        ax.add_patch(plt.Rectangle((i - 0.5, len(order) + 0.8), 1.0, 0.8, color=c,
-                                   clip_on=False, transform=ax.transData))
-
-    cb = fig.colorbar(im, ax=ax, fraction=0.043, pad=0.03)
-    cb.set_label("|Spearman rho|  of window-level missing rate")
-    legend = [plt.Rectangle((0, 0), 1, 1, fc=_GROUP_COLORS[g], edgecolor="black",
-                            label=f"{g} ({_GROUP_NAME[g]})") for g in _GROUP_ORDER]
-    ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(1.18, 1.0),
-              framealpha=0.95, fontsize=18)
-    ax.set_title("Co-missingness Structure Across Features\n"
-                 f"(Spearman on window-level missing rates, n={M.shape[0]:,} windows)",
-                 weight="bold", pad=22)
-    plt.tight_layout()
-    plt.savefig(out_png, dpi=120, bbox_inches="tight")
-    plt.close()
-    return pd.DataFrame(R, index=order, columns=order)
 
 
 # =====================================================================
@@ -874,7 +723,7 @@ def figA1_subject_hist(subj_tab, agg, out_png, ncol=6):
                 linewidth=0.5)
         ax.set_xlim(0, 1)
         ax.grid(alpha=0.3, axis="y")
-        ax.set_title(f"{f}  ({grp})", fontsize=18, weight="bold", color=_GROUP_COLORS[grp])
+        ax.set_title(f"{f}  ({grp})", fontsize=19, weight="bold", color=_GROUP_COLORS[grp])
         if k % ncol == 0:
             ax.set_ylabel("Subjects")
         if k // ncol == nrow - 1:
@@ -884,7 +733,7 @@ def figA1_subject_hist(subj_tab, agg, out_png, ncol=6):
 
     fig.suptitle("Subject-level Missing Rate Distribution — all 24 features "
                  "(note: y-axis scale differs across panels)",
-                 weight="bold", fontsize=18)
+                 weight="bold", fontsize=24)
     plt.tight_layout(rect=(0, 0, 1, 0.96))
     plt.savefig(out_png, dpi=120, bbox_inches="tight")
     plt.close()
@@ -919,25 +768,18 @@ def generate_missing_rate_figures(data_root, out_dir):
         .to_csv(out_dir / "missing_rate_by_dow.csv", index=False, encoding="utf-8-sig")
     meta.to_csv(out_dir / "instance_meta.csv", index=False, encoding="utf-8-sig")
 
-    fig3_periodicity(hour_df, dow_df, n_subjects, n_windows, figs / "F3_periodicity.png")
-    fig4_distribution(subj_tab, agg, n_subjects, n_windows, figs / "F4_distribution.png")
-    med = fig5_cumulative(acc["win_miss"], figs / "F5_cumulative.png")
-    f6 = fig6_groups(acc, data_root, meta, figs / "F6_groups.png")
-    f6.to_csv(out_dir / "group_comparison_stats.csv", index=False, encoding="utf-8-sig")
+    fig1_feature_missing_rate(subj_tab, agg, n_subjects, n_windows, figs / "F1_feature_missing_rate.png")
+    fig2_periodicity(hour_df, dow_df, n_subjects, n_windows, figs / "F2_periodicity.png")
     
     runs = collect_runs(data_root)
-    f7 = fig7_gap_duration(runs, figs / "F7_gap_duration.png")
+    f7 = fig3_gap_duration(runs, figs / "F3_gap_duration.png")
     f7.to_csv(out_dir / "run_length_stats.csv", index=False, encoding="utf-8-sig")
     
-    t1a = fig_t1a_before_after(acc, data_root, meta, figs / "T1a_before_after.png")
-    t1a.to_csv(out_dir / "before_after_stats.csv", index=False, encoding="utf-8-sig")
-    
-    R = fig8_comissing(acc, figs / "F8_comissing.png")
-    R.to_csv(out_dir / "comissing_spearman.csv", encoding="utf-8-sig")
     figA1_subject_hist(subj_tab, agg, figs / "A1_subject_hist.png")
 
-    print(f"subjects={n_subjects:,}  windows={n_windows:,}  "
-          f"instances={len(meta):,}  median window missrate={med:.3f}")
+    corr, cohesion = block_comissing_corr(subj_tab, out_dir)
+
+    print(f"subjects={n_subjects:,}  windows={n_windows:,}  instances={len(meta):,}")
     print(f"-> {out_dir}")
     return subj_tab, agg, hour_df, dow_df, meta
 
